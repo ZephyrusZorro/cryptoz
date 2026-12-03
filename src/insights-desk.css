@@ -68,6 +68,27 @@
 .market-insight-status[data-status="stale"], .market-insight-warning {
   font-weight: 700;
 }
+.market-insight-tone {
+  font-weight: 650;
+}
+.market-insight-tone.positive {
+  color: var(--up, #34d399);
+  border-color: color-mix(in srgb, var(--up, #34d399) 42%, transparent);
+}
+.market-insight-tone.negative {
+  color: var(--down, #f87171);
+  border-color: color-mix(in srgb, var(--down, #f87171) 42%, transparent);
+}
+.market-insight-tone.neutral {
+  color: var(--lime);
+  border-color: color-mix(in srgb, var(--lime) 38%, transparent);
+}
+.market-insight-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: .8rem;
+  line-height: 1.55;
+}
 .market-insight-values {
   margin: 0;
   display: grid;

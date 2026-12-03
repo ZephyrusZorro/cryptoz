@@ -18,6 +18,7 @@ const sources=[
  {name:'Blockworks',url:'https://blockworks.co/feed',tier:'institutional'},
  {name:'Glassnode Insights',url:'https://insights.glassnode.com/rss/',tier:'research'},
  {name:'CoinMetrics',url:'https://coinmetrics.substack.com/feed',tier:'research'},
+ {name:'Chainalysis Research',url:'https://www.chainalysis.com/blog/feed/',tier:'research'},
  {name:'DL News',url:'https://www.dlnews.com/arc/outboundfeeds/rss/',tier:'investigative'},
  {name:'The Defiant',url:'https://thedefiant.io/api/feed',tier:'investigative'},
  {name:'Unchained',url:'https://unchainedcrypto.com/feed/',tier:'institutional'},
@@ -140,12 +141,27 @@ export function parseNews(xml,source,{googleNews=false,limit=25}={}) {
 export function createGateway({fetcher=fetch,now=Date.now}={}) {
  const runCached=createProviderCache({now});
  const insights=createInsights({upstream:async(url,text,signal)=>{
-  const timing=deadline(signal,6500);
-  try{
-   const response=await abortable(fetcher(url,{headers,signal:timing.signal,redirect:'error'}),timing.signal);
-   if(!response.ok)throw Error('Upstream HTTP '+response.status);
-   return await abortable(text?response.text():response.json(),timing.signal);
-  }finally{timing.dispose();}
+  let lastErr;
+  for(let attempt=0;attempt<2;attempt++){
+   throwIfAborted(signal);
+   const timing=deadline(signal,attempt===0?7000:9500);
+   try{
+    const response=await abortable(fetcher(url,{headers,signal:timing.signal,redirect:'follow'}),timing.signal);
+    if(response.url&&!response.url.startsWith('https://'))throw Error('Non-HTTPS redirect rejected');
+    if(!response.ok){
+     const err=Error('Upstream HTTP '+response.status);
+     err.status=response.status;
+     throw err;
+    }
+    return await abortable(text?response.text():response.json(),timing.signal);
+   }catch(err){
+    throwIfAborted(signal);
+    lastErr=err;
+    if(err.status&&err.status>=400&&err.status<500&&err.status!==429)throw err;
+    if(attempt===0)await new Promise(r=>setTimeout(r,200));
+   }finally{timing.dispose();}
+  }
+  throw lastErr;
  },parseNews,now});
  async function upstream(url,xml=false,signal,timeoutMs=12000){
   const maxAttempts=timeoutMs>=8000?2:1;
@@ -259,7 +275,7 @@ export function createGateway({fetcher=fetch,now=Date.now}={}) {
      if(!quotes.size)throw Error('No valid Binance spot observations');
      return [...quotes.values()].sort((a,b)=>b.volume-a.volume);
     });
-   } else if(route==='global'){try{result=await cached('global','CoinGecko',120000,async signal=>{const d=(await upstream('https://api.coingecko.com/api/v3/global',false,signal)).data;if(!d?.total_market_cap?.usd)throw Error('Invalid global data');return {marketCap:d.total_market_cap.usd,volume:d.total_volume.usd,change:d.market_cap_change_percentage_24h_usd,btcDominance:d.market_cap_percentage.btc,ethDominance:d.market_cap_percentage.eth,activeCoins:d.active_cryptocurrencies,updatedAt:new Date(d.updated_at*1000).toISOString()};});}catch{result=await cached('global-fallback','Coinpaprika',120000,async signal=>{const d=await upstream('https://api.coinpaprika.com/v1/global',false,signal);if(!Number.isFinite(d.market_cap_usd)||d.market_cap_usd<=0)throw Error('Invalid global fallback');return {marketCap:d.market_cap_usd,volume:d.volume_24h_usd,change:d.market_cap_change_24h,btcDominance:d.bitcoin_dominance_percentage,ethDominance:null,activeCoins:d.cryptocurrencies_number,updatedAt:new Date(d.last_updated*1000).toISOString()};});result.notice='CoinGecko unavailable; global statistics supplied by Coinpaprika.';}}
+   } else if(route==='global'){try{result=await cached('global','CoinGecko',120000,async signal=>{const d=(await upstream('https://api.coingecko.com/api/v3/global',false,signal)).data;if(!Number.isFinite(d?.total_market_cap?.usd)||d.total_market_cap.usd<=0||!Number.isFinite(d?.total_volume?.usd)||d.total_volume.usd<=0)throw Error('Invalid global data');return {marketCap:d.total_market_cap.usd,volume:d.total_volume.usd,change:d.market_cap_change_percentage_24h_usd,btcDominance:d.market_cap_percentage.btc,ethDominance:d.market_cap_percentage.eth,activeCoins:d.active_cryptocurrencies,updatedAt:new Date(d.updated_at*1000).toISOString()};});}catch{result=await cached('global-fallback','Coinpaprika',120000,async signal=>{const d=await upstream('https://api.coinpaprika.com/v1/global',false,signal);if(!Number.isFinite(d.market_cap_usd)||d.market_cap_usd<=0||!Number.isFinite(d.volume_24h_usd)||d.volume_24h_usd<=0)throw Error('Invalid global fallback');return {marketCap:d.market_cap_usd,volume:d.volume_24h_usd,change:d.market_cap_change_24h,btcDominance:d.bitcoin_dominance_percentage,ethDominance:null,activeCoins:d.cryptocurrencies_number,updatedAt:new Date(d.last_updated*1000).toISOString()};});result.notice='CoinGecko unavailable or incomplete; global statistics supplied by Coinpaprika.';}}
    else if(route==='chains')result=await cached('chains','DeFiLlama',300000,async signal=>{const d=await upstream('https://api.llama.fi/v2/chains',false,signal);if(!Array.isArray(d))throw Error('Invalid chain data');return d.filter(x=>Number.isFinite(x.tvl)&&x.tvl>0).map(x=>({name:x.name,symbol:x.tokenSymbol,tvl:x.tvl})).sort((a,b)=>b.tvl-a.tvl);});
    else if(route==='sentiment')result=await cached('sentiment','Alternative.me',3600000,async signal=>{
     const rows=(await upstream('https://api.alternative.me/fng/?limit=30',false,signal)).data;
@@ -283,7 +299,7 @@ export function createGateway({fetcher=fetch,now=Date.now}={}) {
     result=await cached(`news:${win}`,win==='latest'?'Publisher RSS':'Publisher RSS + News Index',cfg.ttlMs,async signal=>{
      const currentNow=now();
      const maxAgeMs=cfg.maxAgeHours*3_600_000;
-     const directTasks=sources.map(async s=>({source:s.name,tier:s.tier,items:parseNews(await upstream(s.url,true,signal,5500),s.name)}));
+     const directTasks=sources.map(async s=>({source:s.name,tier:s.tier,items:parseNews(await upstream(s.url,true,signal,7500),s.name)}));
      const digestTasks=(cfg.queries??[]).map(async (q,idx)=>{
       const gUrl='https://news.google.com/rss/search?q='+encodeURIComponent(q)+'&hl=en-US&gl=US&ceid=US:en';
       return {source:`News Index (${idx+1})`,tier:'institutional',items:parseNews(await upstream(gUrl,true,signal,6500),'News Index',{googleNews:true,limit:55})};

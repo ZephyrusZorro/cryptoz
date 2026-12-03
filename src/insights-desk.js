@@ -65,24 +65,79 @@ function feedCard(title, feed, content, { wide = false, loading } = {}) {
 const field = ([name, value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value ?? 'Unavailable')}</dd></div>`;
 const fields = (...rows) => '<dl class="market-insight-values">' + rows.map(field).join('') + '</dl>';
 
-function fundingFields(values, includeInterest = false) {
+function annualizedFunding(values) {
+  if (!available(values?.fundingPct)) return null;
+  const intervalHours = available(values.fundingIntervalHours) && values.fundingIntervalHours > 0 ? values.fundingIntervalHours : 8;
+  return values.fundingPct * (24 / intervalHours) * 365;
+}
+
+function fundingFields(values, { includeInterest = false, unit = ' USDT' } = {}) {
   const funding = signed(values.fundingPct, '%', 5);
+  const apr = annualizedFunding(values);
   return fields(
     ['Funding rate', values.fundingIntervalHours && funding ? funding + ' / ' + values.fundingIntervalHours + 'h' : funding],
+    ['Annualized carry', signed(apr, '% APR', 2)],
     ['Mark vs. index', signed(values.basisPct, '%', 4)],
-    ...(includeInterest ? [['Open interest value', large(values.openInterestUsdt, ' USDT')]] : []),
+    ...(includeInterest ? [['Open interest value', large(values.openInterestUsdt, unit)]] : []),
   );
+}
+
+function derivativesSummaryCard(feeds) {
+  const perpVenues = [
+    ['Deribit', feeds.deribitPerp],
+    ['Kraken Futures', feeds.krakenFut],
+    ['Binance', feeds.binance],
+    ['Bybit', feeds.bybit],
+  ].filter(([, feed]) => feed?.values);
+  if (!perpVenues.length) return '';
+
+  const aprs = perpVenues.map(([, f]) => annualizedFunding(f.values)).filter(available);
+  const bases = perpVenues.map(([, f]) => f.values.basisPct).filter(available);
+  const meanApr = aprs.length ? aprs.reduce((s, v) => s + v, 0) / aprs.length : null;
+  const meanBasis = bases.length ? bases.reduce((s, v) => s + v, 0) / bases.length : null;
+
+  const oiParts = [
+    feeds.deribitPerp?.values?.openInterestUsdt,
+    feeds.krakenFut?.values?.openInterestUsdt,
+    feeds.bybit?.values?.openInterestUsdt,
+    feeds.binanceOi?.values?.openInterestUsdt ?? feeds.binance?.values?.openInterestUsdt,
+  ].filter(available);
+  const totalOi = oiParts.length ? oiParts.reduce((s, v) => s + v, 0) : null;
+  const dvolPct = feeds.dvol?.values?.volatilityPct;
+
+  let regime = { label: 'Balanced leverage', tone: 'neutral', note: 'Near-zero annualized funding indicates balanced two-way positioning with low forced-liquidation pressure.' };
+  if (available(meanApr)) {
+    if (meanApr >= 20) regime = { label: 'Crowded longs', tone: 'negative', note: 'Elevated positive carry signals aggressive long leverage; sharp long-liquidation flushes become more likely on support breaks.' };
+    else if (meanApr >= 8) regime = { label: 'Constructive long lean', tone: 'positive', note: 'Moderately positive funding reflects healthy bullish demand without extreme leverage crowding.' };
+    else if (meanApr <= -10) regime = { label: 'Crowded shorts', tone: 'positive', note: 'Deeply negative funding shows heavy short positioning — creating short-squeeze fuel if spot bids reclaim resistance.' };
+    else if (meanApr <= -2) regime = { label: 'Defensive / hedged', tone: 'neutral', note: 'Slightly negative carry indicates cautious hedging or subdued directional leverage across perpetual venues.' };
+  }
+
+  return `<article class="market-insight-card market-insight-wide market-insight-summary">
+    <header><h3>Cross-venue BTC positioning synthesis</h3><span class="market-insight-status market-insight-tone ${regime.tone}">${esc(regime.label)}</span></header>
+    ${fields(
+      ['Mean annualized funding', signed(meanApr, '% APR', 2)],
+      ['Observed perpetual OI', available(totalOi) ? `${large(totalOi, ' USD')} (${oiParts.length} ${oiParts.length === 1 ? 'venue' : 'venues'})` : null],
+      ['Mean mark vs. index basis', signed(meanBasis, '%', 4)],
+      ...(available(dvolPct) ? [['30-day implied volatility (DVOL)', amount(dvolPct, '%')]] : []),
+    )}
+    <p class="market-insight-note">${esc(regime.note)}</p>
+    <footer class="market-insight-source"><span>Synthesized live from ${esc(perpVenues.map(([name]) => name).join(' · '))}</span></footer>
+  </article>`;
 }
 
 function derivativeCards(feeds, loading) {
   return [
-    feedCard('Binance BTCUSDT perpetual', feeds.binance, (values) => fundingFields(values), { loading }),
-    feedCard('Bybit BTCUSDT perpetual', feeds.bybit, (values) => fundingFields(values, true), { loading }),
-    feedCard('Binance BTCUSDT open interest', feeds.binanceOi, (values) => fields(
-      ['Open interest value', large(values.openInterestUsdt, ' USDT')], ['24h value change', signed(values.change24hPct, '%')],
-    ), { loading }),
+    derivativesSummaryCard(feeds),
+    feedCard('Deribit BTC-PERPETUAL', feeds.deribitPerp, (values) => fundingFields(values, { includeInterest: true, unit: ' USD' }), { loading }),
+    feedCard('Kraken Futures BTC-USD', feeds.krakenFut, (values) => fundingFields(values, { includeInterest: true, unit: ' USD' }), { loading }),
     feedCard('Bitcoin DVOL', feeds.dvol, (values) => fields(
       ['30-day implied volatility', amount(values.volatilityPct, '%')], ['Observation window', 'Completed 1-hour candle'],
+    ), { loading }),
+    feedCard('Binance BTCUSDT perpetual', feeds.binance, (values) => fundingFields(values), { loading }),
+    feedCard('Bybit BTCUSDT perpetual', feeds.bybit, (values) => fundingFields(values, { includeInterest: true, unit: ' USDT' }), { loading }),
+    feedCard('Binance BTCUSDT open interest', feeds.binanceOi, (values) => fields(
+      ['Open interest value', large(values.openInterestUsdt, ' USDT')], ['24h value change', signed(values.change24hPct, '%')],
     ), { loading }),
   ].join('');
 }
@@ -125,9 +180,30 @@ function pressReleases({ releases }) {
     sourceLink(release.title, release.url) + timeMarkup(release.publishedAt)).join('</li><li>') + '</li></ul>';
 }
 
+function yieldCurveCard(feeds) {
+  const y10 = feeds.yield10?.values?.ratePct;
+  const y2 = feeds.yield2?.values?.ratePct;
+  if (!available(y10) || !available(y2)) return '';
+  const spreadPct = y10 - y2;
+  const spreadBps = Math.round(spreadPct * 100);
+  let regime = { label: 'Flat curve (transition)', tone: 'neutral', note: '2-year and 10-year yields are nearly level, often marking a policy inflection zone where rate or inflation surprises drive volatility.' };
+  if (spreadBps >= 10) regime = { label: 'Normal positive slope', tone: 'positive', note: '10-year yields sit above 2-year yields, reflecting a positive term premium rather than acute short-end policy stress.' };
+  else if (spreadBps <= -10) regime = { label: 'Inverted curve (tight)', tone: 'negative', note: 'Short-term 2-year yields exceed 10-year yields — historically associated with restrictive Fed policy and tighter risk liquidity.' };
+  return `<article class="market-insight-card market-insight-wide market-insight-summary">
+    <header><h3>U.S. Treasury 2s/10s yield curve spread</h3><span class="market-insight-status market-insight-tone ${regime.tone}">${esc(regime.label)}</span></header>
+    ${fields(
+      ['10Y − 2Y spread', `${signed(spreadBps, ' bp', 0)} (${signed(spreadPct, '%', 2)})`],
+      ['10Y / 2Y benchmark', `${amount(y10, '%')} / ${amount(y2, '%')}`],
+    )}
+    <p class="market-insight-note">${esc(regime.note)}</p>
+    <footer class="market-insight-source"><span>Derived from ${esc(feeds.yield10.provider)}${feeds.yield2.provider !== feeds.yield10.provider ? ' & ' + esc(feeds.yield2.provider) : ''}</span></footer>
+  </article>`;
+}
+
 function macroCards(feeds, loading) {
   const yieldFields = (values) => fields(['Yield', amount(values.ratePct, '%')], ['Change over five observations', signed(values.change5ObservationsBps, ' bp', 0)]);
   return [
+    yieldCurveCard(feeds),
     feedCard('U.S. 10-year Treasury', feeds.yield10, yieldFields, { loading }),
     feedCard('U.S. 2-year Treasury', feeds.yield2, yieldFields, { loading }),
     feedCard('CPI & employment releases', feeds.bls, calendarEvents, { loading }),

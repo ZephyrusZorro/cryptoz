@@ -70,6 +70,38 @@ function bybit(response, now) {
   });
 }
 
+function deribitPerp(response, now) {
+  const row = response?.result;
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  if (row.instrument_name && row.instrument_name !== 'BTC-PERPETUAL') return null;
+  return perpetual(
+    { markPrice: row.mark_price, indexPrice: row.index_price, fundingRate: row.funding_8h },
+    epoch(row.timestamp, now),
+    {
+      fundingIntervalHours: 8,
+      openInterestUsdt: numeric(row.open_interest, 0),
+    },
+  );
+}
+
+function krakenFut(response, now) {
+  if (!Array.isArray(response?.tickers)) return null;
+  const row = response.tickers.find((item) => item?.symbol === 'PF_XBTUSD');
+  if (!row) return null;
+  const time = epoch(Date.parse(response?.serverTime), now);
+  const markPrice = numeric(row.markPrice, 0.000001);
+  const oiBtc = numeric(row.openInterest, 0);
+  const openInterestUsdt = oiBtc !== null && markPrice !== null ? oiBtc * markPrice : null;
+  return perpetual(
+    { markPrice: row.markPrice, indexPrice: row.indexPrice, fundingRate: row.relativeFundingRate },
+    time,
+    {
+      fundingIntervalHours: 1,
+      openInterestUsdt,
+    },
+  );
+}
+
 function dvol(response, now) {
   if (!Array.isArray(response?.result?.data)) return null;
   const completed = response.result.data.flatMap((row) => {
@@ -173,6 +205,32 @@ function yields(csv, now, series) {
   });
 }
 
+function treasuryYieldXml(xml, now, tag) {
+  if (typeof xml !== 'string' || !xml.includes('<G_NEW_DATE>')) return null;
+  const byDate = new Map();
+  const tagPattern = new RegExp('<' + tag + '>\\s*([^<]+?)\\s*</' + tag + '>', 'i');
+  for (const [, block] of xml.matchAll(/<G_NEW_DATE>([\s\S]*?)<\/G_NEW_DATE>/gi)) {
+    const rawDate = /<NEW_DATE>\s*(\d{2})-(\d{2})-(\d{4})\s*<\/NEW_DATE>/i.exec(block);
+    const rawRate = tagPattern.exec(block)?.[1];
+    if (!rawDate || rawRate === undefined) continue;
+    const date = `${rawDate[3]}-${rawDate[1]}-${rawDate[2]}`;
+    const time = isoDate(date);
+    const ratePct = numeric(rawRate.trim(), -30, 100);
+    if (time !== null && time >= firstDate && time <= now && ratePct !== null) {
+      byDate.set(date, { time, date, ratePct });
+    }
+  }
+  const rows = [...byDate.values()].sort((a, b) => a.time - b.time);
+  const newest = rows.at(-1);
+  if (!newest) return null;
+  const previous = rows.at(-6);
+  return observation(newest.time, {
+    date: newest.date,
+    ratePct: newest.ratePct,
+    change5ObservationsBps: previous ? Math.round((newest.ratePct - previous.ratePct) * 100) : null,
+  });
+}
+
 const easternFormat = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -232,6 +290,8 @@ function fomcCalendar(html, now) {
 
 const fedCalendar = 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm';
 const blsIcs = 'https://www.bls.gov/schedule/news_release/bls.ics';
+const treasuryXmlUrl = 'https://home.treasury.gov/sites/default/files/interest-rates/yield.xml';
+const treasurySourceUrl = 'https://home.treasury.gov/policy-issues/financing-the-government/interest-rate-statistics';
 const coinMetricsActivity = (asset) => 'https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=' + asset
   + '&metrics=AdrActCnt,TxCnt&frequency=1d&limit_per_asset=4&page_size=4&paging_from=end';
 const fredCsv = (series, now) => 'https://fred.stlouisfed.org/graph/fredgraph.csv?id=' + series + '&cosd=' + dateKey(now - 65 * day);
@@ -249,6 +309,10 @@ export function createInsights({ upstream, parseNews, now }) {
   };
   const sections = {
     derivatives: [
+      { id: 'deribitPerp', provider: 'Deribit', sourceUrl: 'https://www.deribit.com/futures/BTC-PERPETUAL',
+        url: 'https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL', parse: deribitPerp, ttl: minute, maxAge: 5 * minute },
+      { id: 'krakenFut', provider: 'Kraken Futures', sourceUrl: 'https://futures.kraken.com/trade/futures/PI_XBTUSD',
+        url: 'https://futures.kraken.com/derivatives/api/v3/tickers', parse: krakenFut, ttl: minute, maxAge: 5 * minute },
       { id: 'binance', provider: 'Binance USDⓈ-M Futures', sourceUrl: 'https://www.binance.com/en/futures/BTCUSDT',
         url: 'https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT', parse: binance, ttl: minute, maxAge: 5 * minute },
       { id: 'binanceOi', provider: 'Binance USDⓈ-M Futures', sourceUrl: 'https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest-Statistics',
@@ -273,10 +337,17 @@ export function createInsights({ upstream, parseNews, now }) {
         url: 'https://stablecoins.llama.fi/stablecoins?includePrices=true', parse: pegPrices, ttl: 5 * minute, kind: 'snapshot' },
     ],
     macro: [
-      ...[['yield10', 'DGS10'], ['yield2', 'DGS2']].map(([id, series]) => ({
+      ...[['yield10', 'DGS10', 'BC_10YEAR'], ['yield2', 'DGS2', 'BC_2YEAR']].map(([id, series, xmlTag]) => ({
         id, provider: 'FRED', sourceUrl: 'https://fred.stlouisfed.org/series/' + series,
         url: (time) => fredCsv(series, time), parse: (data, time) => yields(data, time, series),
         text: true, ttl: 20 * minute, maxAge: 7 * day, kind: 'dated',
+        fallback: {
+          provider: 'U.S. Treasury',
+          sourceUrl: treasurySourceUrl,
+          url: treasuryXmlUrl,
+          text: true,
+          parse: (data, time) => treasuryYieldXml(data, time, xmlTag),
+        },
       })),
       { id: 'bls', provider: 'U.S. Bureau of Labor Statistics', sourceUrl: 'https://www.bls.gov/schedule/news_release/',
         url: blsIcs, text: true, parse: blsCalendar, ttl: 15 * minute, kind: 'schedule' },
@@ -292,19 +363,36 @@ export function createInsights({ upstream, parseNews, now }) {
   };
 
   async function feed(entry, requestSignal) {
-    const { id, provider, sourceUrl, kind = 'observed', ttl, maxAge, url, text, parse } = entry;
+    const { id, provider, sourceUrl, kind = 'observed', ttl, maxAge, url, text, parse, fallback } = entry;
     const source = { provider, sourceUrl, kind };
     try {
       const result = await cached(id, provider, ttl, async (signal) => {
-        const raw = await upstream(typeof url === 'function' ? url(now()) : url, text, signal);
-        const data = parse(raw, now());
-        if (!data) throw Error('Provider returned no valid observations.');
-        return data;
+        try {
+          const raw = await upstream(typeof url === 'function' ? url(now()) : url, text, signal);
+          const data = parse(raw, now());
+          if (!data) throw Error('Provider returned no valid observations.');
+          return data;
+        } catch (primaryError) {
+          throwIfAborted(signal);
+          if (!fallback) throw primaryError;
+          try {
+            const fbRaw = await upstream(typeof fallback.url === 'function' ? fallback.url(now()) : fallback.url, fallback.text ?? text, signal);
+            const fbData = fallback.parse(fbRaw, now());
+            if (!fbData) throw Error('Fallback returned no valid observations.');
+            return { ...fbData, _provider: fallback.provider, _sourceUrl: fallback.sourceUrl };
+          } catch {
+            throwIfAborted(signal);
+            throw primaryError;
+          }
+        }
       }, requestSignal);
-      const tooOld = maxAge !== undefined && result.data.asOf && now() - Date.parse(result.data.asOf) > maxAge;
+      const { _provider, _sourceUrl, ...payload } = result.data;
+      const tooOld = maxAge !== undefined && payload.asOf && now() - Date.parse(payload.asOf) > maxAge;
       return [id, {
         ...source,
-        ...result.data,
+        ...(_provider ? { provider: _provider } : {}),
+        ...(_sourceUrl ? { sourceUrl: _sourceUrl } : {}),
+        ...payload,
         fetchedAt: result.fetchedAt,
         status: result.cache === 'stale' || tooOld ? 'stale' : kind,
         warning: result.warning ?? (tooOld ? 'Latest observation is older than expected.' : null),

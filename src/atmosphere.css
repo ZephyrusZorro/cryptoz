@@ -236,12 +236,9 @@ body[data-page="terminal"] .terminal-heading {
  background: var(--era-content);
 }
 
-:root[data-material="solid"] body::before {
- background: var(--bg) !important;
-}
-
+/* Solid Surface Mode: keep the HD 2K dark & light wallpapers alive behind crisp opaque solid UI cards */
 :root[data-material="solid"] .ambient-stage {
- display: none !important;
+ display: block !important;
 }
 
 :root[data-material="solid"] :is(
@@ -250,15 +247,33 @@ body[data-page="terminal"] .terminal-heading {
  .sidebar::before, .phone-dock, .topbar, .context-nav,
  .wb-toolbar, .wb-tabs, .wb-main, .wb-inspector,
  .overlay-controls, .learning-shelf, .era-shortcuts a,
- #modal-root .modal, .chart-menu .chart-menu-body, .live-strip
+ #modal-root .modal, .chart-menu .chart-menu-body, .live-strip,
+ .news-window-bar, .news-digest-bar
 ) {
  background: var(--panel) !important;
  backdrop-filter: none !important;
  -webkit-backdrop-filter: none !important;
- box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12) !important;
+ box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16) !important;
 }
 
-:root[data-material="solid"] :is(.era-segment, .bt-rule-row, .forecast-corridor > div, .chart-path-grid > div, .wb-reader .chart-observations > div, #modal-root .modal .study-choice) {
+:root[data-theme="light"][data-material="solid"] :is(
+ .panel, .stat-card, .news-reading-panel, .market-insight-card,
+ .bt-studio > .panel, .section-heading, .heading-icon,
+ .sidebar::before, .phone-dock, .topbar, .context-nav,
+ .wb-toolbar, .wb-tabs, .wb-main, .wb-inspector,
+ .overlay-controls, .learning-shelf, .era-shortcuts a,
+ #modal-root .modal, .chart-menu .chart-menu-body, .live-strip,
+ .news-window-bar, .news-digest-bar
+) {
+ box-shadow: 0 4px 16px rgba(15, 34, 66, 0.08) !important;
+}
+
+:root[data-material="solid"] :is(
+ .era-segment, .bt-rule-row, .forecast-corridor > div, .forecast-quant-strip > div,
+ .forecast-fan-box, .chart-path-grid > div, .wb-reader .chart-observations > div,
+ .comparison-legend, .compare-legend-item, .kpi-modal-hero, .kpi-stat-strip > div,
+ .kpi-scenario, .kpi-spark-box, #modal-root .modal .study-choice
+) {
  background: var(--surface-deep) !important;
 }
 
@@ -286,13 +301,29 @@ body[data-page="terminal"] .terminal-heading {
  flex: 0 0 auto;
 }
 
+#modal-root .modal:has(.kpi-modal-body) {
+ width: min(690px, 100%);
+ max-height: min(88dvh, 800px);
+}
+
 #modal-root .modal-body {
  flex: 1 1 auto;
  min-height: 0;
  overflow-y: auto;
  overscroll-behavior: contain;
+ scrollbar-gutter: stable;
  scrollbar-width: thin;
  scrollbar-color: color-mix(in srgb, var(--lime) 30%, var(--border)) transparent;
+}
+
+#modal-root .modal-body > .appearance-options,
+#modal-root .modal-body > .help-steps {
+ padding: 20px 24px 24px;
+ margin: 0;
+}
+
+#modal-root .modal-body > .help-steps {
+ padding-left: 42px;
 }
 
 #modal-root .modal-body > form {
@@ -1314,8 +1345,15 @@ button, a, select, summary, [role="tab"] {
 
 .kpi-modal-body {
  display: grid;
- gap: 14px;
- padding: 4px 2px 6px;
+ gap: 16px;
+ padding: 20px 24px 28px;
+}
+
+@media (max-width: 700px) {
+ .kpi-modal-body {
+  padding: 16px 16px 28px;
+  gap: 14px;
+ }
 }
 
 .kpi-modal-hero {
@@ -1323,9 +1361,9 @@ button, a, select, summary, [role="tab"] {
  flex-wrap: wrap;
  align-items: center;
  justify-content: space-between;
- gap: 10px;
- padding: 12px 14px;
- border-radius: 12px;
+ gap: 10px 14px;
+ padding: 14px 16px;
+ border-radius: 13px;
  border: 1px solid color-mix(in srgb, var(--border) 66%, transparent);
  background: color-mix(in srgb, var(--surface-deep) 52%, transparent);
 }
@@ -1333,17 +1371,19 @@ button, a, select, summary, [role="tab"] {
 .kpi-modal-hero small {
  display: block;
  font-size: 10px;
+ font-weight: 600;
  letter-spacing: 0.08em;
  color: var(--muted);
- margin-bottom: 3px;
+ margin-bottom: 4px;
 }
 
 .kpi-modal-hero strong {
- font-size: 28px;
+ font-size: clamp(24px, 3vw, 30px);
  font-weight: 750;
  letter-spacing: -0.025em;
  font-variant-numeric: tabular-nums;
  color: var(--text);
+ line-height: 1.1;
 }
 
 .kpi-regime-pill {
@@ -1431,21 +1471,26 @@ button, a, select, summary, [role="tab"] {
  box-shadow: 0 0 0 2px rgba(6, 12, 32, 0.85), 0 0 10px rgba(255, 255, 255, 0.7);
 }
 
+:root[data-theme="light"] .kpi-gauge-pin {
+ background: #0f2242;
+ box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.92), 0 2px 8px rgba(15, 34, 66, 0.35);
+}
+
 .kpi-gauge-labels {
  display: flex;
  justify-content: space-between;
  gap: 6px;
- font-size: 10px;
+ font-size: 10.5px;
  color: var(--muted);
 }
 
 .kpi-spark-box {
- padding: 10px 12px;
- border-radius: 11px;
+ padding: 12px 14px;
+ border-radius: 12px;
  border: 1px solid color-mix(in srgb, var(--border) 56%, transparent);
  background: color-mix(in srgb, var(--surface-deep) 40%, transparent);
  display: grid;
- gap: 6px;
+ gap: 7px;
 }
 
 .kpi-spark-head,
@@ -1465,28 +1510,36 @@ button, a, select, summary, [role="tab"] {
 
 .kpi-spark-svg {
  width: 100%;
- height: 74px;
+ height: 78px;
  display: block;
 }
 
+.kpi-section {
+ display: grid;
+ gap: 8px;
+ padding-top: 12px;
+ border-top: 1px solid color-mix(in srgb, var(--border) 46%, transparent);
+}
+
 .kpi-section h3 {
- margin: 0 0 6px;
- font-size: 12.5px;
+ margin: 0;
+ font-size: 13px;
  font-weight: 650;
+ letter-spacing: -0.01em;
  color: var(--text);
 }
 
 .kpi-section p {
  margin: 0;
  font-size: 12.5px;
- line-height: 1.58;
+ line-height: 1.62;
  color: var(--subtle-text);
 }
 
 .kpi-scenario-grid {
  display: grid;
  grid-template-columns: repeat(2, minmax(0, 1fr));
- gap: 10px;
+ gap: 12px;
 }
 
 @media (max-width: 620px) {
@@ -1496,31 +1549,44 @@ button, a, select, summary, [role="tab"] {
 }
 
 .kpi-scenario {
- padding: 10px 12px;
- border-radius: 10px;
+ padding: 13px 14px;
+ border-radius: 11px;
  border: 1px solid color-mix(in srgb, var(--border) 56%, transparent);
  background: color-mix(in srgb, var(--surface-deep) 36%, transparent);
  display: grid;
- gap: 5px;
+ align-content: start;
+ gap: 6px;
 }
 
 .kpi-scenario strong {
- font-size: 12px;
+ font-size: 12.5px;
  font-weight: 650;
+ line-height: 1.35;
 }
 
 .kpi-watch-list {
  margin: 0;
- padding-left: 17px;
+ padding-left: 18px;
  display: grid;
- gap: 6px;
- font-size: 12px;
- line-height: 1.55;
+ gap: 8px;
+ font-size: 12.5px;
+ line-height: 1.58;
  color: var(--subtle-text);
 }
 
 .kpi-watch-list strong {
  color: var(--text);
+}
+
+.kpi-modal-foot {
+ display: flex;
+ flex-wrap: wrap;
+ justify-content: space-between;
+ gap: 6px 12px;
+ padding-top: 12px;
+ border-top: 1px solid color-mix(in srgb, var(--border) 46%, transparent);
+ font-size: 11px;
+ color: var(--muted);
 }
 
 /* 15. Comparison Per-Coin Custom Color Picker & Interactive Legend */

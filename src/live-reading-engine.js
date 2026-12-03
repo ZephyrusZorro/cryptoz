@@ -464,7 +464,12 @@ function resolveAdaptiveLevels({ spot, liveAtr, closedState, liveMetrics, rangeH
   };
 }
 
-function computeOrderBookImbalance(orderBook) {
+export function computeOrderBookImbalance(orderBook) {
+  if (Number.isFinite(orderBook?.smoothedImbalance)) {
+    const imbalance = clamp(orderBook.smoothedImbalance, -1, 1);
+    const bidSharePct = Math.round(((imbalance + 1) / 2) * 100);
+    return { imbalance, bidSharePct, askSharePct: 100 - bidSharePct, smoothed: true };
+  }
   const bids = orderBook?.bids;
   const asks = orderBook?.asks;
   if (!Array.isArray(bids) || !Array.isArray(asks) || !bids.length || !asks.length) return null;
@@ -480,7 +485,7 @@ function computeOrderBookImbalance(orderBook) {
   const total = bidNotional + askNotional;
   if (!(total > 0)) return null;
   const imbalance = (bidNotional - askNotional) / total; // -1 to +1
-  return { imbalance, bidSharePct: Math.round((bidNotional / total) * 100), askSharePct: Math.round((askNotional / total) * 100) };
+  return { imbalance, bidSharePct: Math.round((bidNotional / total) * 100), askSharePct: Math.round((askNotional / total) * 100), smoothed: false };
 }
 
 /**

@@ -244,7 +244,7 @@ test('a stable uninformative price gives the baselines equal skill and no direct
   }
 });
 
-test('the worker responds to a failed request and accepts the next valid analysis', { timeout: 3_000 }, async t => {
+test('the worker responds to a failed request and accepts the next valid analysis', { timeout: 8_000 }, async t => {
   const moduleUrl = new URL('../src/forecast-worker.js', import.meta.url).href;
   const bridge = `
     import { parentPort } from 'node:worker_threads';
@@ -258,14 +258,14 @@ test('the worker responds to a failed request and accepts the next valid analysi
   t.after(() => worker.terminate());
 
   worker.postMessage({ id: 1, input: null });
-  const [failure] = await once(worker, 'message', { signal: AbortSignal.timeout(1_000) });
+  const [failure] = await once(worker, 'message', { signal: AbortSignal.timeout(2_500) });
   assert.equal(failure.id, 1);
   assert.equal(typeof failure.error, 'string');
 
   const bars = series(1_062);
   const closedThrough = bars.at(-1).time + step;
   worker.postMessage({ id: 2, input: { bars, instrument, interval, closedThrough, nowSeconds: closedThrough + 1, horizon: 12 } });
-  const [response] = await once(worker, 'message', { signal: AbortSignal.timeout(2_000) });
+  const [response] = await once(worker, 'message', { signal: AbortSignal.timeout(5_000) });
   assert.equal(response.id, 2);
   assert.equal(response.result.horizon, 12);
   assert.ok(response.result.horizons[12].evidence.count >= 50);

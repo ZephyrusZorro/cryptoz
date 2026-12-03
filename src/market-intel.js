@@ -1,4 +1,4 @@
-import { esc, num, pct, tone } from './ui.js';
+import { ago, esc, num, pct, stamp, tone } from './ui.js';
 import { moneyMarkup } from './currency.js';
 
 function clamp(v, a = 0, b = 100) {
@@ -6,11 +6,16 @@ function clamp(v, a = 0, b = 100) {
 }
 
 function breadthStats(markets) {
-  const sample = (Array.isArray(markets) ? markets : []).filter(a => Number.isFinite(a?.marketCap) && a.marketCap > 0 && Number.isFinite(a?.change)).slice(0, 100);
+  const sample = (Array.isArray(markets) ? markets : [])
+    .filter(a => Number.isFinite(a?.marketCap) && a.marketCap > 0 && Number.isFinite(a?.change))
+    .slice(0, 100);
   const up = sample.filter(a => a.change > 0).length;
   const down = sample.filter(a => a.change < 0).length;
+  const flat = Math.max(0, sample.length - up - down);
+  const upPct = sample.length ? Math.round((up / sample.length) * 100) : null;
+  const downPct = sample.length ? Math.round((down / sample.length) * 100) : null;
   const topVol = [...sample].sort((a, b) => (b.volume ?? 0) - (a.volume ?? 0)).slice(0, 3);
-  return { count: sample.length, up, down, upPct: sample.length ? Math.round((up / sample.length) * 100) : null, topVol };
+  return { count: sample.length, up, down, flat, upPct, downPct, topVol };
 }
 
 function renderGauge(zones, markerPct) {
@@ -19,6 +24,13 @@ function renderGauge(zones, markerPct) {
    <div class="kpi-gauge-bar">${zones.map(z => `<span class="kpi-zone ${z.tone}" style="flex:${z.weight}"></span>`).join('')}<i class="kpi-gauge-pin" style="left:${pos}%" aria-hidden="true"></i></div>
    <div class="kpi-gauge-labels">${zones.map(z => `<span>${esc(z.label)}</span>`).join('')}</div>
   </div>`;
+}
+
+function renderFoot(meta, extra = '') {
+  const provider = meta?.provider ?? 'Market feed';
+  const fetched = meta?.data?.updatedAt ?? meta?.fetchedAt ?? null;
+  const when = fetched ? `${ago(fetched)} (${stamp(fetched)})` : 'Live snapshot';
+  return `<footer class="kpi-modal-foot"><span>Source: ${esc(provider)}${meta?.cache === 'stale' ? ' · Cached' : ''}</span><span>${esc(extra || when)}</span></footer>`;
 }
 
 function renderFngSparkline(history) {
@@ -47,26 +59,36 @@ function renderFngSparkline(history) {
   </div>`;
 }
 
-export function buildKpiIntelligence(kpi, { global, sentiment, markets } = {}) {
+export function buildKpiIntelligence(kpi, { global, sentiment, markets, btcQuote = null } = {}) {
   const g = global?.data ?? null;
   const s = sentiment?.data ?? null;
   const b = breadthStats(markets?.data);
+  const btcChg = Number.isFinite(btcQuote?.change) ? btcQuote.change : null;
 
   if (kpi === 'marketCap') {
     if (!g) return { title: 'Total crypto market cap', body: '<p class="data-note">Global market capitalization data is still loading.</p>' };
     const chg = Number.isFinite(g.change) ? g.change : 0;
-    const turnover = g.marketCap > 0 && Number.isFinite(g.volume) ? (g.volume / g.marketCap) * 100 : null;
+    const turnover = g.marketCap > 0 && Number.isFinite(g.volume) && g.volume > 0 ? (g.volume / g.marketCap) * 100 : null;
     const regime = chg >= 3 ? { label: 'Risk-on expansion', tone: 'positive' }
       : chg >= 0.75 ? { label: 'Constructive inflows', tone: 'positive' }
       : chg <= -3 ? { label: 'Risk-off contraction', tone: 'negative' }
       : chg <= -0.75 ? { label: 'Defensive pullback', tone: 'negative' }
       : { label: 'Range consolidation', tone: '' };
     const marker = clamp(50 + chg * 6, 4, 96);
+    const altSpread = btcChg !== null ? chg - btcChg : null;
+    const spreadNote = altSpread !== null && Math.abs(altSpread) >= 0.6
+      ? (altSpread < 0
+          ? ` Live Binance BTC (${pct(btcChg)}) is holding up ${Math.abs(altSpread).toFixed(2)}% better than total market cap, confirming steeper altcoin de-risking.`
+          : ` Total market cap is outperforming live BTC (${pct(btcChg)}) by +${altSpread.toFixed(2)}%, pointing to active altcoin participation.`)
+      : '';
+    const breadthClause = b.count
+      ? ` with ${b.down} of the top ${b.count} coins declining (${b.downPct}% down, ${b.upPct}% up${b.flat ? `, ${b.flat} flat` : ''})`
+      : '';
     const meaning = chg <= -3
-      ? `Total crypto value dropped ${Math.abs(chg).toFixed(2)}% in 24 hours${b.upPct !== null ? ` with ${b.down} of the top ${b.count} coins declining (${100 - b.upPct}% broad selling)` : ''}. Broad cap drawdowns of this pace reflect synchronized de-leveraging rather than isolated single-coin weakness.`
+      ? `Total crypto value dropped ${Math.abs(chg).toFixed(2)}% in 24 hours${breadthClause}. Broad cap drawdowns of this pace reflect synchronized de-leveraging rather than isolated single-coin weakness.${spreadNote}`
       : chg >= 3
-      ? `Total market value expanded +${chg.toFixed(2)}% over 24 hours${b.upPct !== null ? ` with ${b.up} of the top ${b.count} assets advancing` : ''}, signaling net spot capital inflows and expanding risk appetite.`
-      : `Global market cap sits at a steady ${chg >= 0 ? '+' : ''}${chg.toFixed(2)}% 24h change${b.upPct !== null ? ` (${b.up} advancing vs ${b.down} declining in the top ${b.count})` : ''}, indicating balanced rotation between buyers and sellers.`;
+      ? `Total market value expanded +${chg.toFixed(2)}% over 24 hours${b.count ? ` with ${b.up} of the top ${b.count} assets advancing (${b.upPct}%)` : ''}, signaling net spot capital inflows and expanding risk appetite.${spreadNote}`
+      : `Global market cap sits at a steady ${chg >= 0 ? '+' : ''}${chg.toFixed(2)}% 24h change${b.count ? ` (${b.up} advancing, ${b.down} declining${b.flat ? `, ${b.flat} flat` : ''} in the top ${b.count})` : ''}, indicating balanced rotation between buyers and sellers.${spreadNote}`;
     const scenarios = [
       {
         title: 'Bullish stabilization & recovery path',
@@ -99,13 +121,14 @@ export function buildKpiIntelligence(kpi, { global, sentiment, markets } = {}) {
       ], marker)}
       <section class="kpi-section"><h3>What this reading means now</h3><p>${esc(meaning)}</p></section>
       <section class="kpi-section"><h3>What typically happens next</h3><div class="kpi-scenario-grid">${scenarios.map(sc => `<article class="kpi-scenario"><strong class="${sc.tone}">${esc(sc.title)}</strong><p>${esc(sc.text)}</p></article>`).join('')}</div></section>
-      <section class="kpi-section"><h3>Key signals to monitor</h3><ul class="kpi-watch-list"><li><strong>Breadth flip:</strong> Top-100 advancing count crossing above 50% confirms buyers are broadening beyond Bitcoin.</li><li><strong>Turnover quality:</strong> Sustained market cap gains on turnover ≥ 3% are historically more durable than low-volume bounces.</li><li><strong>Macro sync:</strong> Sharp cap drops often coincide with macro liquidity shocks or ETF net outflow days — check the News tab.</li></ul></section>`,
+      <section class="kpi-section"><h3>Key signals to monitor</h3><ul class="kpi-watch-list"><li><strong>Breadth flip:</strong> Top-100 advancing count crossing above 50% confirms buyers are broadening beyond Bitcoin.</li><li><strong>Turnover quality:</strong> Sustained market cap gains on turnover ≥ 3% are historically more durable than low-volume bounces.</li><li><strong>Macro sync:</strong> Sharp cap drops often coincide with macro liquidity shocks or ETF net outflow days — check the News tab.</li></ul></section>
+      ${renderFoot(global)}`,
     };
   }
 
   if (kpi === 'volume') {
     if (!g) return { title: '24-hour trading volume', body: '<p class="data-note">Global trading volume data is still loading.</p>' };
-    const turnover = g.marketCap > 0 ? (g.volume / g.marketCap) * 100 : null;
+    const turnover = g.marketCap > 0 && Number.isFinite(g.volume) && g.volume > 0 ? (g.volume / g.marketCap) * 100 : null;
     const chg = Number.isFinite(g.change) ? g.change : 0;
     const regime = turnover === null ? { label: 'Snapshot', tone: '' }
       : turnover >= 7.5 ? { label: 'Climax / high turnover', tone: 'negative' }
@@ -144,7 +167,8 @@ export function buildKpiIntelligence(kpi, { global, sentiment, markets } = {}) {
        <article class="kpi-scenario"><strong class="positive">Volume confirms breakout / capitulation</strong><p>When volume spikes into key chart support with long lower wicks and then normalizes while price holds higher lows, it often marks seller exhaustion and a structural floor.</p></article>
        <article class="kpi-scenario"><strong class="negative">Volume dry-up / fakeout risk</strong><p>Price drifting higher while global volume shrinks (turnover dropping under 2.2%) frequently signals fading buyer appetite and vulnerability to a sharp liquidity sweep.</p></article>
       </div></section>
-      ${b.topVol.length ? `<section class="kpi-section"><h3>Most actively traded right now</h3><dl class="kpi-stat-strip">${b.topVol.map(a => `<div><dt>${esc(a.symbol)} · ${esc(a.name)}</dt><dd>${moneyMarkup(a.volume, 'USD', 'compact')} <small class="${tone(a.change)}">${pct(a.change)}</small></dd></div>`).join('')}</dl></section>` : ''}`,
+      ${b.topVol.length ? `<section class="kpi-section"><h3>Most actively traded right now</h3><dl class="kpi-stat-strip">${b.topVol.map(a => `<div><dt>${esc(a.symbol)} · ${esc(a.name)}</dt><dd>${moneyMarkup(a.volume, 'USD', 'compact')} <small class="${tone(a.change)}">${pct(a.change)}</small></dd></div>`).join('')}</dl></section>` : ''}
+      ${renderFoot(global)}`,
     };
   }
 
@@ -190,7 +214,8 @@ export function buildKpiIntelligence(kpi, { global, sentiment, markets } = {}) {
        <article class="kpi-scenario"><strong class="positive">If BTC stabilizes &amp; dominance rolls over (&lt; 54%)</strong><p>When Bitcoin consolidates after a move and BTC.D breaks lower, capital historically rotates down the risk curve into ETH, L1s, and DeFi — driving outperformance in altcoins.</p></article>
        <article class="kpi-scenario"><strong class="negative">If dominance pushes higher (&gt; 60%)</strong><p>Sustained climbs above 60% typically squeeze altcoin/BTC ratios lower — either during a defensive risk-off flush or a strong solo Bitcoin institutional rally.</p></article>
       </div></section>
-      <section class="kpi-section"><h3>Key thresholds to watch</h3><ul class="kpi-watch-list"><li><strong>60%+ zone:</strong> High BTC defensive dominance; altcoins carry heightened relative drawdown risk until BTC finds a firm floor.</li><li><strong>54–58% zone:</strong> Institutional BTC leadership; watch ETH/BTC and Sector Rotation in Market Maps for early signs of breadth expansion.</li><li><strong>Below 50%:</strong> Broad speculative appetite; monitor overheating and leverage funding rates in Insights.</li></ul></section>`,
+      <section class="kpi-section"><h3>Key thresholds to watch</h3><ul class="kpi-watch-list"><li><strong>60%+ zone:</strong> High BTC defensive dominance; altcoins carry heightened relative drawdown risk until BTC finds a firm floor.</li><li><strong>54–58% zone:</strong> Institutional BTC leadership; watch ETH/BTC and Sector Rotation in Market Maps for early signs of breadth expansion.</li><li><strong>Below 50%:</strong> Broad speculative appetite; monitor overheating and leverage funding rates in Insights.</li></ul></section>
+      ${renderFoot(global)}`,
     };
   }
 
@@ -238,7 +263,7 @@ export function buildKpiIntelligence(kpi, { global, sentiment, markets } = {}) {
      <div><dt>Yesterday</dt><dd>${Number.isFinite(s.yesterday) ? `${s.yesterday} <small class="${tone(d1)}">(${d1 >= 0 ? '+' : ''}${d1})</small>` : '—'}</dd></div>
      <div><dt>7 days ago</dt><dd>${Number.isFinite(s.weekAgo) ? `${s.weekAgo} <small class="${tone(d7)}">(${d7 >= 0 ? '+' : ''}${d7})</small>` : '—'}</dd></div>
      <div><dt>30 days ago</dt><dd>${Number.isFinite(s.monthAgo) ? `${s.monthAgo} <small class="${tone(d30)}">(${d30 >= 0 ? '+' : ''}${d30})</small>` : '—'}</dd></div>
-     <div><dt>Top-100 breadth</dt><dd>${b.count ? `${b.up}% advancing` : '—'}</dd></div>
+     <div><dt>Top-100 breadth</dt><dd>${b.upPct !== null ? `${b.upPct}% advancing` : '—'}</dd></div>
     </dl>
     ${renderGauge([
       { label: '0–25 Ext. Fear', tone: 'z-down', weight: 25 },
@@ -250,6 +275,7 @@ export function buildKpiIntelligence(kpi, { global, sentiment, markets } = {}) {
     ${renderFngSparkline(s.history)}
     <section class="kpi-section"><h3>What ${val}/100 (${esc(s.label)}) means now</h3><p>${esc(meaning)}</p></section>
     <section class="kpi-section"><h3>What may happen next</h3><div class="kpi-scenario-grid">${whatNext.map(sc => `<article class="kpi-scenario"><strong class="${sc.tone}">${esc(sc.title)}</strong><p>${esc(sc.text)}</p></article>`).join('')}</div></section>
-    <section class="kpi-section"><h3>How professionals confirm a sentiment turn</h3><ul class="kpi-watch-list"><li><strong>Structure confirmation:</strong> Wait for a higher low or reclamation of the 20-bar VWAP / EMA 9 on the 4h or 1d chart.</li><li><strong>Derivatives check:</strong> Pair Extreme Fear with negative funding rates in Market Insights to spot crowded shorts ripe for a squeeze.</li><li><strong>Data inputs:</strong> Calculated daily from volatility (25%), momentum/volume (25%), social media (15%), BTC dominance (10%), and search trends (10%).</li></ul></section>`,
+    <section class="kpi-section"><h3>How professionals confirm a sentiment turn</h3><ul class="kpi-watch-list"><li><strong>Structure confirmation:</strong> Wait for a higher low or reclamation of the 20-bar VWAP / EMA 9 on the 4h or 1d chart.</li><li><strong>Derivatives check:</strong> Pair Extreme Fear with negative funding rates in Market Insights to spot crowded shorts ripe for a squeeze.</li><li><strong>Data inputs:</strong> Calculated daily from volatility (25%), momentum/volume (25%), social media (15%), BTC dominance (10%), and search trends (10%).</li></ul></section>
+    ${renderFoot(sentiment)}`,
   };
 }

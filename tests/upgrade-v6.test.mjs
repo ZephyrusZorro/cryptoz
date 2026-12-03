@@ -6,6 +6,9 @@ import { renderNewsCards } from '../src/news-view.js';
 import { buildKpiIntelligence } from '../src/market-intel.js';
 import { resolveCoinColors } from '../src/comparison.js';
 import { buildStudyPov } from '../src/study-pov.js';
+import { computeOrderBookImbalance } from '../src/live-reading-engine.js';
+import { renderInsightsDesk } from '../src/insights-desk.js';
+import { refreshPage } from '../src/page-refresh.js';
 
 const DAY = 86400;
 const startDay = 1_760_000_000 - (1_760_000_000 % DAY);
@@ -137,4 +140,160 @@ test('Stage 5: Chart Reading detects oversold exhaustion, OBV accumulation & L2 
   assert.equal(pov.outlook.biasTone, 'neutral');
   assert.ok(pov.outlook.factors.some(f => f.label === 'Order book (L2)' && f.tone === 'up'), 'Must surface live bid-heavy L2 factor');
   assert.ok(pov.outlook.inflection.upLeanPct + pov.outlook.inflection.downLeanPct === 100);
+});
+
+test('Stage 6: KPI drawers compute exact down/flat breadth percentages, BTC divergence & provenance', () => {
+  const global = {
+    provider: 'CoinGecko',
+    fetchedAt: '2026-12-02T20:00:00Z',
+    data: { marketCap: 2.08e12, volume: 59.44e9, change: -3.99, btcDominance: 57.56, ethDominance: 10.8, activeCoins: 21100, updatedAt: '2026-12-02T20:00:00Z' },
+  };
+  const sentiment = {
+    provider: 'Alternative.me',
+    fetchedAt: '2026-12-02T00:00:00Z',
+    data: { value: 12, label: 'Extreme Fear', yesterday: 14, weekAgo: 18, monthAgo: 28, extremeStreak: 7, history: [{ value: 28 }, { value: 14 }, { value: 12 }] },
+  };
+  // Exact user-screenshot scenario: 21 Up / 75 Down / 4 Flat across top 100
+  const coins100 = [
+    ...Array.from({ length: 21 }, (_, i) => ({ symbol: 'UP' + i, name: 'Up ' + i, marketCap: 1e10, volume: 5e8, change: 2.1 })),
+    ...Array.from({ length: 75 }, (_, i) => ({ symbol: 'DN' + i, name: 'Dn ' + i, marketCap: 1e10, volume: 5e8, change: -4.1 })),
+    ...Array.from({ length: 4 }, (_, i) => ({ symbol: 'FL' + i, name: 'Fl ' + i, marketCap: 1e10, volume: 5e8, change: 0 })),
+  ];
+  const cap = buildKpiIntelligence('marketCap', {
+    global,
+    sentiment,
+    markets: { data: coins100 },
+    btcQuote: { price: 59362.87, change: -1.48 },
+  });
+  assert.match(cap.body, /75% down, 21% up, 4 flat/);
+  assert.doesNotMatch(cap.body, /79%/);
+  assert.match(cap.body, /holding up .* better than total market cap/i);
+  assert.match(cap.body, /kpi-modal-foot/);
+
+  // Fear & Greed must use upPct (20%) on 20-coin universe, not raw up count (4)
+  const coins20 = Array.from({ length: 20 }, (_, i) => ({ symbol: 'C' + i, name: 'C' + i, marketCap: 1e9, volume: 1e8, change: i < 4 ? 1.5 : -2.5 }));
+  const fng = buildKpiIntelligence('sentiment', { global, sentiment, markets: { data: coins20 } });
+  assert.match(fng.body, /20% advancing/);
+  assert.doesNotMatch(fng.body, /\(4% advancing\)/);
+});
+
+test('Stage 6: Derivatives parses Deribit Perp + Kraken Futures, Macro falls back to U.S. Treasury XML & renders 2s/10s spread', async () => {
+  const now = Date.parse('2026-12-02T21:40:00Z');
+  const gw = createGateway({
+    now: () => now,
+    fetcher: async (url) => {
+      if (url.includes('ticker?instrument_name=BTC-PERPETUAL')) {
+        return Response.json({
+          result: {
+            instrument_name: 'BTC-PERPETUAL',
+            timestamp: now - 5_000,
+            mark_price: 59127.57,
+            index_price: 59120.66,
+            open_interest: 805_624_160,
+            funding_8h: 0.00001173,
+          },
+        });
+      }
+      if (url.includes('futures.kraken.com')) {
+        return Response.json({
+          serverTime: new Date(now - 3_000).toISOString(),
+          tickers: [
+            { symbol: 'PF_XBTUSD', markPrice: 59119.23, indexPrice: 59117.35, openInterest: 2171.2275, relativeFundingRate: 0.0000077358 },
+          ],
+        });
+      }
+      if (url.includes('get_volatility_index_data')) {
+        return Response.json({ result: { data: [[now - 7_200_000, 48, 50, 47, 49.2]] } });
+      }
+      if (url.includes('home.treasury.gov') && url.includes('yield.xml')) {
+        return new Response(`<QR_BC_CM><G_NEW_DATE><NEW_DATE>12-01-2026</NEW_DATE><BC_2YEAR>4.84</BC_2YEAR><BC_10YEAR>5.06</BC_10YEAR></G_NEW_DATE><G_NEW_DATE><NEW_DATE>12-02-2026</NEW_DATE><BC_2YEAR>4.86</BC_2YEAR><BC_10YEAR>5.07</BC_10YEAR></G_NEW_DATE></QR_BC_CM>`);
+      }
+      return new Response('', { status: 451 });
+    },
+  });
+
+  const derivRes = await (await gw(new Request('http://localhost/api/insights?section=derivatives'))).json();
+  const dFeeds = derivRes.data.feeds;
+  assert.equal(dFeeds.deribitPerp.status, 'observed');
+  assert.equal(dFeeds.deribitPerp.values.openInterestUsdt, 805_624_160);
+  assert.equal(dFeeds.deribitPerp.values.fundingIntervalHours, 8);
+  assert.equal(dFeeds.krakenFut.status, 'observed');
+  assert.equal(dFeeds.krakenFut.values.fundingIntervalHours, 1);
+  assert.ok(dFeeds.krakenFut.values.openInterestUsdt > 128_000_000);
+
+  const derivHtml = renderInsightsDesk({ activeTab: 'derivatives', result: derivRes });
+  assert.match(derivHtml, /Cross-venue BTC positioning synthesis/);
+  assert.match(derivHtml, /Deribit BTC-PERPETUAL/);
+  assert.match(derivHtml, /Kraken Futures BTC-USD/);
+  assert.match(derivHtml, /Annualized carry/);
+
+  const macroRes = await (await gw(new Request('http://localhost/api/insights?section=macro'))).json();
+  const mFeeds = macroRes.data.feeds;
+  assert.equal(mFeeds.yield10.status, 'dated');
+  assert.equal(mFeeds.yield10.provider, 'U.S. Treasury');
+  assert.equal(mFeeds.yield10.values.ratePct, 5.07);
+  assert.equal(mFeeds.yield2.provider, 'U.S. Treasury');
+  assert.equal(mFeeds.yield2.values.ratePct, 4.86);
+
+  const macroHtml = renderInsightsDesk({ activeTab: 'macro', result: macroRes });
+  assert.match(macroHtml, /U\.S\. Treasury 2s\/10s yield curve spread/);
+  assert.match(macroHtml, /\+21 bp/);
+  assert.match(macroHtml, /Normal positive slope/);
+});
+
+test('Stage 6: Active news digest refresh and EMA-smoothed L2 order-book imbalance work cleanly', async () => {
+  let refreshedDigest = false;
+  await refreshPage({
+    page: 'news',
+    refreshNews: async () => { refreshedDigest = true; },
+    loadData: () => assert.fail('Should use refreshNews callback when provided'),
+  });
+  assert.equal(refreshedDigest, true);
+
+  const rawBook = {
+    bids: [[60000, 10]],
+    asks: [[60010, 1]],
+  };
+  const raw = computeOrderBookImbalance(rawBook);
+  assert.equal(raw.smoothed, false);
+  assert.ok(raw.bidSharePct > 85);
+
+  const smoothed = computeOrderBookImbalance({ ...rawBook, smoothedImbalance: 0.16 });
+  assert.equal(smoothed.smoothed, true);
+  assert.equal(smoothed.bidSharePct, 58);
+  assert.equal(smoothed.askSharePct, 42);
+});
+
+test('Stage 6: /api/global rejects corrupted zero-volume CoinGecko snapshots and fails over to Coinpaprika', async () => {
+  const gw = createGateway({
+    fetcher: async (url) => {
+      if (url.includes('coingecko.com/api/v3/global')) {
+        return Response.json({
+          data: {
+            total_market_cap: { usd: 1.98e12 },
+            total_volume: { usd: 0 },
+            market_cap_change_percentage_24h_usd: -7.52,
+            market_cap_percentage: { btc: 57.05, eth: 11.1 },
+            active_cryptocurrencies: 21104,
+            updated_at: 1796280000,
+          },
+        });
+      }
+      if (url.includes('coinpaprika.com/v1/global')) {
+        return Response.json({
+          market_cap_usd: 2.038e12,
+          volume_24h_usd: 235.85e9,
+          market_cap_change_24h: -6.8,
+          bitcoin_dominance_percentage: 55.29,
+          cryptocurrencies_number: 18500,
+          last_updated: 1796280000,
+        });
+      }
+      return new Response('', { status: 404 });
+    },
+  });
+  const res = await (await gw(new Request('http://localhost/api/global'))).json();
+  assert.equal(res.provider, 'Coinpaprika');
+  assert.equal(res.data.volume, 235.85e9);
+  assert.ok(res.data.marketCap > 2e12);
 });
