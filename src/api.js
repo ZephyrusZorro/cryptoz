@@ -1,7 +1,7 @@
 import {abortable,throwIfAborted,deadline} from './async-task.js';
-const directRoutes=new Set(['asset-search','asset','markets','global','sentiment','chains','instruments','exchange-markets','candles','book','ticker','trade-quote','fx']);
+const directRoutes=new Set(['asset-search','asset','markets','global','sentiment','chains','instruments','exchange-markets','candles','book','ticker','trades','trade-quote','fx']);
 const allowedRoutes=new Set([...directRoutes,'news','insights']);
-const hedgeRoutes=new Set(['candles','book','ticker','trade-quote','exchange-markets','instruments']);
+const hedgeRoutes=new Set(['candles','book','ticker','trades','trade-quote','exchange-markets','instruments']);
 const ROUTE_TTL={
  candles:10_000,
  'candles:archive':300_000,
@@ -14,6 +14,7 @@ const ROUTE_TTL={
  'exchange-markets':8_000,
  ticker:3_000,
  book:2_000,
+ trades:2_000,
  fx:60_000,
 };
 const SESSION_PREFIX='cryptoz.swr.v1:';

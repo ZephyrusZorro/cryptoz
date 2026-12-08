@@ -86,8 +86,13 @@ export function refreshMoney(root){
 }
 export function axisPriceFormat(precision,native){
   const {amount:factor,converted,currency:code}=currency.quote(1,native);
-  if(!converted)return {type:'price',precision,minMove:10**-precision};
-  return {type:'custom',minMove:10**-precision,formatter:value=>price(value*factor,unit(code))};
+  const minMove=10**-precision;
+  const zeroEps=Math.max(1e-12,minMove*1e-4);
+  if(!converted)return {type:'price',precision,minMove};
+  return {type:'custom',minMove,formatter:value=>{
+    const scaled=value*factor;
+    return price(Math.abs(scaled)<zeroEps?0:scaled,unit(code));
+  }};
 }
 export function displayCurrencyStatus(){
   const fx=currency.current('USD-INR'),tether=currency.current('USDT-USD');

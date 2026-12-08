@@ -200,6 +200,13 @@ export function compileClosedState(sample, duration) {
     if (sample[i].low < recentLow6) recentLow6 = sample[i].low;
   }
 
+  let recentHigh2 = -Infinity;
+  let recentLow2 = Infinity;
+  for (let i = Math.max(0, n - 2); i < n; i++) {
+    if (sample[i].high > recentHigh2) recentHigh2 = sample[i].high;
+    if (sample[i].low < recentLow2) recentLow2 = sample[i].low;
+  }
+
   // 20-bar closed range & 20-bar average volume
   const recent20 = sample.slice(-20);
   const closedRangeHigh = Math.max(...recent20.map(b => b.high));
@@ -228,6 +235,40 @@ export function compileClosedState(sample, duration) {
   const pivots = extractSwingPivots(sample);
   const divergence = detectRsiDivergence(sample, rsiArr);
 
+  const closedMetrics = {
+    close: last.close,
+    sma20: sma20Arr.at(-1),
+    sma50: sma50Arr.at(-1),
+    ema9: ema9Arr.at(-1),
+    ema12: ema12Arr.at(-1),
+    ema20: ema20Arr.at(-1),
+    ema26: ema26Arr.at(-1),
+    rsi: rsiArr.at(-1),
+    atr: atrArr.at(-1),
+    macdLine: macdObj.line.at(-1),
+    macdSignal: macdObj.signal.at(-1),
+    macdHist: macdObj.histogram.at(-1),
+    macdPrev: macdObj.histogram.at(-2),
+    adx: adxObj.adx.at(-1),
+    plusDI: adxObj.plusDI.at(-1),
+    minusDI: adxObj.minusDI.at(-1),
+    bbUpper: bb.upper.at(-1),
+    bbLower: bb.lower.at(-1),
+    bbw: bbwNow,
+    vwap20: closedVwap20,
+    obvFlowRatio: totalVol10 > 0 ? obvDelta10 / totalVol10 : null,
+    rangeHigh: closedRangeHigh,
+    rangeLow: closedRangeLow,
+  };
+  const closedConviction = computeConviction({
+    close: closedMetrics.close, ema9: closedMetrics.ema9, sma20: closedMetrics.sma20, sma50: closedMetrics.sma50,
+    adx: closedMetrics.adx, plusDI: closedMetrics.plusDI, minusDI: closedMetrics.minusDI,
+    macdHist: closedMetrics.macdHist, macdPrev: closedMetrics.macdPrev, atrVal: closedMetrics.atr,
+    rsiVal: closedMetrics.rsi, obvFlowRatio: closedMetrics.obvFlowRatio, vwap20: closedMetrics.vwap20,
+    barChangePct: last.open > 0 ? ((last.close - last.open) / last.open) * 100 : 0,
+    closePosInBar: last.high > last.low ? (last.close - last.low) / (last.high - last.low) : 0.5,
+  });
+
   const compiled = {
     key,
     duration,
@@ -235,31 +276,8 @@ export function compileClosedState(sample, duration) {
     lastBar: last,
     close10Ago: sample[n - 11].close,
     close9Ago: sample[n - 10].close,
-    closed: {
-      close: last.close,
-      sma20: sma20Arr.at(-1),
-      sma50: sma50Arr.at(-1),
-      ema9: ema9Arr.at(-1),
-      ema12: ema12Arr.at(-1),
-      ema20: ema20Arr.at(-1),
-      ema26: ema26Arr.at(-1),
-      rsi: rsiArr.at(-1),
-      atr: atrArr.at(-1),
-      macdLine: macdObj.line.at(-1),
-      macdSignal: macdObj.signal.at(-1),
-      macdHist: macdObj.histogram.at(-1),
-      macdPrev: macdObj.histogram.at(-2),
-      adx: adxObj.adx.at(-1),
-      plusDI: adxObj.plusDI.at(-1),
-      minusDI: adxObj.minusDI.at(-1),
-      bbUpper: bb.upper.at(-1),
-      bbLower: bb.lower.at(-1),
-      bbw: bbwNow,
-      vwap20: closedVwap20,
-      obvFlowRatio: totalVol10 > 0 ? obvDelta10 / totalVol10 : null,
-      rangeHigh: closedRangeHigh,
-      rangeLow: closedRangeLow,
-    },
+    closed: closedMetrics,
+    closedConviction,
     registers: {
       varShift,
       sumClose19,
@@ -272,6 +290,8 @@ export function compileClosedState(sample, duration) {
       recentLow19,
       recentHigh6,
       recentLow6,
+      recentHigh2,
+      recentLow2,
       volAvg20,
       obvDelta9,
       totalVol9,
@@ -405,17 +425,25 @@ function resolveAdaptiveLevels({ spot, liveAtr, closedState, liveMetrics, rangeH
   for (const p of closedState.pivots.highs.slice(-4)) pushCandidate(p.price, 'Swing high', 1.0, { flippedDownLabel: 'Prior high (R→S)' });
   for (const p of closedState.pivots.lows.slice(-4)) pushCandidate(p.price, 'Swing low', 1.0, { flippedUpLabel: 'Prior low (S→R)' });
 
-  // Recent 7-bar micro-structure (tracks short-term shifts on 1d/4h!)
+  // Short-term 3-bar & 7-bar micro-structure (keeps triggers actionable without skipping nearby structure!)
+  const microHigh3 = Math.max(closedState.registers.recentHigh2 ?? closedState.lastBar.high, liveMetrics.barHigh ?? -Infinity);
+  const microLow3 = Math.min(closedState.registers.recentLow2 ?? closedState.lastBar.low, liveMetrics.barLow ?? Infinity);
+  pushCandidate(microHigh3, '3-bar high', 1.06);
+  pushCandidate(microLow3, '3-bar low', 1.06);
+  pushCandidate(closedState.lastBar.high, 'Prior bar high', 1.11);
+  pushCandidate(closedState.lastBar.low, 'Prior bar low', 1.11);
+
   const microHigh = Math.max(closedState.registers.recentHigh6, liveMetrics.barHigh ?? -Infinity);
   const microLow = Math.min(closedState.registers.recentLow6, liveMetrics.barLow ?? Infinity);
   pushCandidate(microHigh, '7-bar high', 1.08);
   pushCandidate(microLow, '7-bar low', 1.08);
 
   // Dynamic moving levels (update on every tick!)
-  pushCandidate(liveMetrics.ema20, 'EMA 20', 1.15);
-  pushCandidate(liveMetrics.sma20, 'SMA 20', 1.18);
-  pushCandidate(liveMetrics.vwap20, '20-bar VWAP', 1.14);
-  pushCandidate(liveMetrics.sma50, 'SMA 50', 1.25);
+  pushCandidate(liveMetrics.ema9, 'EMA 9', 1.05);
+  pushCandidate(liveMetrics.ema20, 'EMA 20', 1.13);
+  pushCandidate(liveMetrics.sma20, 'SMA 20', 1.16);
+  pushCandidate(liveMetrics.vwap20, '20-bar VWAP', 1.12);
+  pushCandidate(liveMetrics.sma50, 'SMA 50', 1.24);
   pushCandidate(liveMetrics.bbUpper, 'Upper BB', 1.22);
   pushCandidate(liveMetrics.bbLower, 'Lower BB', 1.22);
 
@@ -424,20 +452,48 @@ function resolveAdaptiveLevels({ spot, liveAtr, closedState, liveMetrics, rangeH
   pushCandidate(rangeLow, '20-bar low', 1.3);
 
   const pickBest = (list, fallbackPrice, fallbackLabel) => {
-    if (!list.length) return { price: fallbackPrice, label: fallbackLabel, dist: Math.abs(fallbackPrice - spot) };
-    // Prefer candidates within reachable volatility distance; among those pick nearest weighted by structural quality
-    const reachable = list.filter(c => c.dist <= idealMax);
-    const pool = reachable.length ? reachable : list;
-    pool.sort((a, b) => (a.dist * a.priority) - (b.dist * b.priority));
-    return pool[0];
+    let bestReach = null, bestReachScore = Infinity;
+    let bestAny = null, bestAnyScore = Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const score = c.dist * c.priority;
+      if (score < bestAnyScore) { bestAnyScore = score; bestAny = c; }
+      if (c.dist <= idealMax && score < bestReachScore) { bestReachScore = score; bestReach = c; }
+    }
+    return bestReach ?? bestAny ?? { price: fallbackPrice, label: fallbackLabel, dist: Math.abs(fallbackPrice - spot) };
   };
 
   const up = pickBest(upCandidates, Math.max(rangeHigh, spot + liveAtr * 0.75), '20-bar high');
   const down = pickBest(downCandidates, Math.max(0, Math.min(rangeLow, spot - liveAtr * 0.75)), '20-bar low');
 
-  // Target: measured +1.5x ATR beyond trigger, or snap toward next further structural resistance/support if nearby
-  const rawUpTarget = up.price + 1.5 * liveAtr;
-  const rawDownTarget = Math.max(0, down.price - 1.5 * liveAtr);
+  // Structure-snapped targets: anchor to the next real structural resistance/support within [0.65x, 2.25x] ATR beyond trigger, else ±1.25x ATR measured move
+  let nextUpStruct = null, nextUpScore = Infinity;
+  const upMin = up.price + 0.65 * liveAtr, upMax = up.price + 2.25 * liveAtr;
+  for (let i = 0; i < upCandidates.length; i++) {
+    const c = upCandidates[i];
+    if (c.price >= upMin && c.price <= upMax) {
+      const sc = (c.price - up.price) * c.priority;
+      if (sc < nextUpScore) { nextUpScore = sc; nextUpStruct = c; }
+    }
+  }
+  let nextDnStruct = null, nextDnScore = Infinity;
+  const dnMax = down.price - 0.65 * liveAtr, dnMin = Math.max(0, down.price - 2.25 * liveAtr);
+  for (let i = 0; i < downCandidates.length; i++) {
+    const c = downCandidates[i];
+    if (c.price <= dnMax && c.price >= dnMin) {
+      const sc = (down.price - c.price) * c.priority;
+      if (sc < nextDnScore) { nextDnScore = sc; nextDnStruct = c; }
+    }
+  }
+
+  const rawUpTarget = nextUpStruct ? nextUpStruct.price : up.price + 1.25 * liveAtr;
+  const upsideTargetLabel = nextUpStruct ? nextUpStruct.label : '+1.25× ATR move';
+  const rawDownTarget = nextDnStruct ? nextDnStruct.price : Math.max(0, down.price - 1.25 * liveAtr);
+  const downsideTargetLabel = nextDnStruct ? nextDnStruct.label : '−1.25× ATR move';
+
+  const triggerSpan = Math.max(up.price - down.price, liveAtr * 0.5, spot * 0.002, 1e-9);
+  const upRR = Math.round(((rawUpTarget - up.price) / triggerSpan) * 100) / 100;
+  const dnRR = Math.round(((down.price - rawDownTarget) / triggerSpan) * 100) / 100;
 
   // Detect live active breakout/breakdown against prior closed 7-bar or 20-bar range
   let activeBreach = null;
@@ -456,10 +512,14 @@ function resolveAdaptiveLevels({ spot, liveAtr, closedState, liveMetrics, rangeH
     upsideLabel: up.label,
     upsideDistPct: spot > 0 ? ((up.price / spot) - 1) * 100 : 0,
     upsideTarget: rawUpTarget,
+    upsideTargetLabel,
+    upRR,
     downsideTrigger: down.price,
     downsideLabel: down.label,
     downsideDistPct: spot > 0 ? ((down.price / spot) - 1) * 100 : 0,
     downsideTarget: rawDownTarget,
+    downsideTargetLabel,
+    dnRR,
     activeBreach,
   };
 }
@@ -496,7 +556,7 @@ export function computeOrderBookImbalance(orderBook) {
 function analyzeInflection({
   spot, liveSma20, std20, liveVwap20, vwapDevPct, liveRsi, rsiDelta,
   liveObvFlowRatio, priceChange10, tape, rangePosPct, volatilitySqueeze,
-  divergence, bookInfo, sentiment, conviction,
+  divergence, bookInfo, tradeFlow, sentiment, conviction,
 }) {
   const bbZ = std20 > 1e-9 ? (spot - liveSma20) / std20 : 0;
   const upSignals = [];
@@ -546,14 +606,30 @@ function analyzeInflection({
     downSignals.push('Upper-wick supply rejection near range highs');
   }
 
-  // 5. Real-Time L2 Order Book Depth Imbalance
+  // 5. Real-Time Executed Taker Flow (cannot be spoofed!) + Resting L2 Order Book Depth
+  const tapeInfo = tradeFlow?.ready && tradeFlow.tradeCount >= 6 ? tradeFlow : null;
+  if (tapeInfo) {
+    if (tapeInfo.deltaRatio >= 0.16) {
+      reboundScore += 18;
+      upSignals.push(`Live executed buying (${tapeInfo.buySharePct}% taker buys)`);
+    } else if (tapeInfo.deltaRatio >= 0.08) {
+      reboundScore += 10;
+    } else if (tapeInfo.deltaRatio <= -0.16) {
+      pullbackScore += 18;
+      downSignals.push(`Live executed selling (${tapeInfo.sellSharePct}% taker sells)`);
+    } else if (tapeInfo.deltaRatio <= -0.08) {
+      pullbackScore += 10;
+    }
+  }
+  const bookContradictsTape = Boolean(tapeInfo && bookInfo && ((tapeInfo.deltaRatio <= -0.12 && bookInfo.imbalance >= 0.16) || (tapeInfo.deltaRatio >= 0.12 && bookInfo.imbalance <= -0.16)));
   if (bookInfo) {
+    const bookWeight = bookContradictsTape ? 5 : 14;
     if (bookInfo.imbalance >= 0.16) {
-      reboundScore += 14;
-      upSignals.push(`Live order book bid-heavy (${bookInfo.bidSharePct}% bids)`);
+      reboundScore += bookWeight;
+      if (!bookContradictsTape) upSignals.push(`Live order book bid-heavy (${bookInfo.bidSharePct}% bids)`);
     } else if (bookInfo.imbalance <= -0.16) {
-      pullbackScore += 14;
-      downSignals.push(`Live order book ask-heavy (${bookInfo.askSharePct}% asks)`);
+      pullbackScore += bookWeight;
+      if (!bookContradictsTape) downSignals.push(`Live order book ask-heavy (${bookInfo.askSharePct}% asks)`);
     }
   }
 
@@ -613,15 +689,17 @@ function analyzeInflection({
     warning,
     activeSignals,
     bookInfo,
+    tapeInfo,
+    bookContradictsTape,
     meanReversionTarget: liveVwap20,
   };
 }
 
 /**
  * Tier B: O(1) Real-Time Tick & Forming-Bar Evaluator.
- * Merges live forming candle + live WebSocket quote + optional L2 order book & sentiment onto compiled closed-bar registers.
+ * Merges live forming candle + live WebSocket quote + optional executed tradeFlow, L2 order book & sentiment onto compiled closed-bar registers.
  */
-export function evaluateLiveReading(closedState, { liveBar = null, liveQuote = null, orderBook = null, sentiment = null, nowSeconds = Date.now() / 1000 } = {}) {
+export function evaluateLiveReading(closedState, { liveBar = null, liveQuote = null, orderBook = null, tradeFlow = null, sentiment = null, nowSeconds = Date.now() / 1000 } = {}) {
   const { duration, lastBar, closed, registers } = closedState;
   const quotePrice = Number.isFinite(liveQuote?.price) && liveQuote.price > 0 ? liveQuote.price : null;
   const validLiveBar = liveBar && Number.isFinite(liveBar.time) && Number.isFinite(liveBar.close) && liveBar.close > 0 && liveBar.time >= lastBar.time ? liveBar : null;
@@ -724,15 +802,8 @@ export function evaluateLiveReading(closedState, { liveBar = null, liveQuote = n
   // Tape / forming candle microstructure
   const tape = classifyTapeAction(activeBar, liveAtr);
 
-  // Continuous Conviction (-100 to +100) for both closed bar and live tick
-  const closedConviction = computeConviction({
-    close: closed.close, ema9: closed.ema9, sma20: closed.sma20, sma50: closed.sma50,
-    adx: closed.adx, plusDI: closed.plusDI, minusDI: closed.minusDI,
-    macdHist: closed.macdHist, macdPrev: closed.macdPrev, atrVal: closed.atr,
-    rsiVal: closed.rsi, obvFlowRatio: closed.obvFlowRatio, vwap20: closed.vwap20,
-    barChangePct: lastBar.open > 0 ? ((lastBar.close - lastBar.open) / lastBar.open) * 100 : 0,
-    closePosInBar: lastBar.high > lastBar.low ? (lastBar.close - lastBar.low) / (lastBar.high - lastBar.low) : 0.5,
-  });
+  // Continuous Conviction (-100 to +100) for live tick vs cached closed-bar conviction
+  const closedConviction = closedState.closedConviction;
 
   const conviction = computeConviction({
     close: spot, ema9: liveEma9, sma20: liveSma20, sma50: liveSma50,
@@ -763,14 +834,15 @@ export function evaluateLiveReading(closedState, { liveBar = null, liveQuote = n
   const inflection = analyzeInflection({
     spot, liveSma20, std20, liveVwap20, vwapDevPct, liveRsi, rsiDelta,
     liveObvFlowRatio, priceChange10, tape, rangePosPct, volatilitySqueeze,
-    divergence: closedState.divergence, bookInfo, sentiment, conviction,
+    divergence: closedState.divergence, bookInfo, tradeFlow, sentiment, conviction,
   });
 
   // Compact deterministic revision key bucketed cleanly so tiny sub-pip jitter doesn't churn DOM
   const priceSig = liveAtr > 0 ? Math.round(spot / Math.max(liveAtr * 0.008, spot * 0.00015)) : Math.round(spot * 100);
   const countdownBucket = remainingSec > 3600 ? Math.floor(remainingSec / 60) : Math.floor(remainingSec / 15);
   const bookSig = bookInfo ? Math.round(bookInfo.bidSharePct / 5) : 0;
-  const revisionKey = `${closedState.closedAt}:${priceSig}:${inflection.adjustedConviction}:${countdownBucket}:${Math.round(liveRsi * 2)}:${Math.round((volumePace ?? 0) * 10)}:${bookSig}`;
+  const tapeSig = inflection.tapeInfo ? Math.round(inflection.tapeInfo.buySharePct / 5) : 0;
+  const revisionKey = `${closedState.closedAt}:${priceSig}:${inflection.adjustedConviction}:${countdownBucket}:${Math.round(liveRsi * 2)}:${Math.round((volumePace ?? 0) * 10)}:${bookSig}:${tapeSig}`;
 
   return {
     active: true,

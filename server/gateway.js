@@ -2,6 +2,7 @@ import {createProviderCache} from './cache.js';
 import {createInsights,insightSections} from './insights.js';
 import {abortable,deadline,throwIfAborted} from '../src/async-task.js';
 import {normalizeBook} from '../src/market-integrity.js';
+import {normalizeTrade} from '../src/order-flow.js';
 import {asNumber} from '../src/numbers.js';
 import { XMLParser } from 'fast-xml-parser';
 import { normalizeCandles } from '../src/analytics.js';
@@ -224,15 +225,21 @@ export function createGateway({fetcher=fetch,now=Date.now}={}) {
     const section=p.get('section')??'derivatives';
     if(!insightSections.has(section)||p.size>1||[...p.keys()].some(key=>key!=='section'))return Response.json({error:'Invalid Insights section'},{status:400});
     result=await insights(section,request.signal);
-   } else if(['candles','book','ticker'].includes(route)) {
+   } else if(['candles','book','ticker','trades'].includes(route)) {
     const venue=p.get('venue')??'binance',symbol=p.get('symbol')??'BTCUSDT',interval=p.get('interval')??'1h';
     if(!['binance','coinbase'].includes(venue)||!(venue==='binance'?/^[\p{L}\p{N}]{3,30}$/u:/^[A-Z0-9]{1,20}-USD$/).test(symbol)||!Object.hasOwn(intervals,interval))return Response.json({error:'Invalid venue, instrument or interval'},{status:400});
     const rawBefore=route==='candles'?p.get('before'):null,before=rawBefore===null?null:Number(rawBefore);
     if(before!==null&&(!/^\d{9,10}$/.test(rawBefore)||p.getAll('before').length!==1||before<1230768000||before>Math.floor(now()/1000)||before%intervals[interval]!==0))return Response.json({error:'Invalid candle history cursor'},{status:400});
     const page=before!==null,step=interval==='4h'?3600:intervals[interval],pageStart=page?Math.max(1230768000,before-step*(interval==='4h'?296:299)):0;
-    const provider=venue==='binance'?'Binance':'Coinbase',path=venue==='binance'?`${B}/${route==='candles'?'klines':route==='book'?'depth':'ticker/24hr'}?symbol=${symbol}${route==='candles'?`&interval=${interval}&limit=500${page?'&endTime='+(before*1000-1):''}`:route==='book'?'&limit=50':''}`:`${C}/products/${symbol}/${route==='candles'?`candles?granularity=${step}${page?`&start=${encodeURIComponent(new Date(pageStart*1000).toISOString())}&end=${encodeURIComponent(new Date((before-1)*1000).toISOString())}`:''}`:route==='book'?'book?level=2':'ticker'}`;
-    result=await cached(`${route}:${venue}:${symbol}:${route==='candles'?interval+':'+(before??'latest'):''}`,provider,route==='candles'?(page?300000:15000):route==='book'?5000:10000,async signal=>{
+    const provider=venue==='binance'?'Binance':'Coinbase',path=venue==='binance'?`${B}/${route==='candles'?'klines':route==='book'?'depth':route==='trades'?'aggTrades':'ticker/24hr'}?symbol=${symbol}${route==='candles'?`&interval=${interval}&limit=500${page?'&endTime='+(before*1000-1):''}`:route==='book'?'&limit=50':route==='trades'?'&limit=80':''}`:`${C}/products/${symbol}/${route==='candles'?`candles?granularity=${step}${page?`&start=${encodeURIComponent(new Date(pageStart*1000).toISOString())}&end=${encodeURIComponent(new Date((before-1)*1000).toISOString())}`:''}`:route==='book'?'book?level=2':route==='trades'?'trades?limit=80':'ticker'}`;
+    result=await cached(`${route}:${venue}:${symbol}:${route==='candles'?interval+':'+(before??'latest'):''}`,provider,route==='candles'?(page?300000:15000):route==='trades'?3000:route==='book'?5000:10000,async signal=>{
      const d=await upstream(path,false,signal);
+     if(route==='trades') {
+      if(!Array.isArray(d))throw Error('Invalid trades response');
+      const trades=d.map(row=>normalizeTrade(row,venue)).filter(Boolean).sort((a,b)=>a.time-b.time);
+      if(!trades.length)throw Error('No valid recent trades for this instrument');
+      return {venue,symbol,trades};
+     }
      if(route==='candles') {
       if(!Array.isArray(d))throw Error('Invalid candle response');
       let bars=normalizeCandles(d.map(x=>venue==='binance'?{time:Math.floor(+x[0]/1000),open:+x[1],high:+x[2],low:+x[3],close:+x[4],volume:+x[5]}:{time:+x[0],low:+x[1],high:+x[2],open:+x[3],close:+x[4],volume:+x[5]}));

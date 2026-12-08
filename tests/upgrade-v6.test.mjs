@@ -9,6 +9,11 @@ import { buildStudyPov } from '../src/study-pov.js';
 import { computeOrderBookImbalance } from '../src/live-reading-engine.js';
 import { renderInsightsDesk } from '../src/insights-desk.js';
 import { refreshPage } from '../src/page-refresh.js';
+import { axisPriceFormat, currency } from '../src/currency.js';
+import { drawingValid } from '../src/preferences.js';
+import { analyzeTradeFlow, createOrderFlowTracker, normalizeTrade, summarizeBookWalls } from '../src/order-flow.js';
+import { computeCandleMetrics, filterAssetNews, renderCoverageMatrix } from '../src/analyst-desk.js';
+import { analystPanel } from '../src/decision-views.js';
 
 const DAY = 86400;
 const startDay = 1_760_000_000 - (1_760_000_000 % DAY);
@@ -296,4 +301,156 @@ test('Stage 6: /api/global rejects corrupted zero-volume CoinGecko snapshots and
   assert.equal(res.provider, 'Coinpaprika');
   assert.equal(res.data.volume, 235.85e9);
   assert.ok(res.data.marketCap > 2e12);
+});
+
+test('Stage 7: Axis epsilon snapping eliminates $1.38e-16 ticks & expanded 8 manual drawing types validate cleanly', () => {
+  currency.set('USD');
+  currency.accept('USDT-USD', { rate: 0.9998, observedAt: new Date().toISOString() });
+  const fmt = axisPriceFormat(6, 'USDT');
+  assert.equal(fmt.formatter(1.38692e-16), '$0.00');
+  assert.match(fmt.formatter(0.09014408), /^\$0\.0901/);
+
+  const p1 = { time: 1_760_000_000, price: 47000 };
+  const p2 = { time: 1_760_086_400, price: 51000 };
+  for (const onePt of ['horizontal', 'vertical', 'label']) {
+    assert.equal(drawingValid({ id: 'd-' + onePt, type: onePt, points: [p1] }), true);
+    assert.equal(drawingValid({ id: 'bad-' + onePt, type: onePt, points: [p1, p2] }), false);
+  }
+  for (const twoPt of ['trend', 'ray', 'fib', 'rect', 'measure']) {
+    assert.equal(drawingValid({ id: 'd-' + twoPt, type: twoPt, points: [p1, p2] }), true);
+    assert.equal(drawingValid({ id: 'bad-' + twoPt, type: twoPt, points: [p1] }), false);
+  }
+});
+
+test('Stage 7: /api/trades normalizes Binance & Coinbase taker sides and order-flow analytics classifies active buying vs selling', async () => {
+  const now = Date.now();
+  const binBuy = normalizeTrade({ a: 1, p: '50000', q: '0.5', T: now, m: false }, 'binance');
+  const binSell = normalizeTrade({ a: 2, p: '49990', q: '0.4', T: now + 100, m: true }, 'binance');
+  assert.equal(binBuy.side, 'buy');
+  assert.equal(binSell.side, 'sell');
+
+  // Coinbase side is maker side: maker 'sell' => market BUY; maker 'buy' => market SELL
+  const cbBuy = normalizeTrade({ trade_id: 10, price: '50005', size: '0.3', time: new Date(now).toISOString(), side: 'sell' }, 'coinbase');
+  const cbSell = normalizeTrade({ trade_id: 11, price: '49985', size: '0.3', time: new Date(now + 100).toISOString(), side: 'buy' }, 'coinbase');
+  assert.equal(cbBuy.side, 'buy');
+  assert.equal(cbSell.side, 'sell');
+
+  const gw = createGateway({
+    fetcher: async (url) => {
+      if (url.includes('aggTrades')) {
+        return Response.json([
+          { a: 100, p: '48000', q: '1.2', T: now - 5000, m: false },
+          { a: 101, p: '48010', q: '0.8', T: now - 2000, m: false },
+          { a: 102, p: '48005', q: '0.2', T: now - 1000, m: true },
+        ]);
+      }
+      return new Response('', { status: 404 });
+    },
+  });
+  const res = await (await gw(new Request('http://localhost/api/trades?venue=binance&symbol=BTCUSDT'))).json();
+  assert.equal(res.data.trades.length, 3);
+  assert.equal(res.data.trades[0].side, 'buy');
+  assert.equal(res.data.trades[2].side, 'sell');
+
+  const tracker = createOrderFlowTracker();
+  tracker.ingestBatch(Array.from({ length: 16 }, (_, i) => {
+    const qty = i === 12 ? 4.5 : (i < 13 ? 0.12 : 0.06);
+    const price = 48000 + i * 2;
+    return {
+      id: 't' + i,
+      price,
+      qty,
+      quoteQty: price * qty,
+      time: now - (16 - i) * 1000,
+      side: i < 13 ? 'buy' : 'sell',
+    };
+  }), { nextKey: 'binance:BTCUSDT', provider: 'Binance' });
+  const snap = tracker.snapshot(now);
+  assert.equal(snap.ready, true);
+  assert.equal(snap.verdict.tone, 'up');
+  assert.ok(snap.buySharePct > 75);
+  assert.ok(snap.netDeltaQuote > 0);
+  assert.ok(snap.whaleBuys > 0);
+
+  const walls = summarizeBookWalls({
+    bids: [[47990, 5], [47980, 12]],
+    asks: [[48000, 3], [48010, 4]],
+  });
+  assert.equal(walls.bidWall.price, 47980);
+  assert.equal(walls.askWall.price, 48010);
+  assert.ok(walls.bidSharePct > 65);
+});
+
+test('Stage 7: Chart Reading removes duplicate VWAP target wording, aligns RSI<=30 Oversold & integrates live executed tape', () => {
+  const bars = [];
+  let px = 72000;
+  for (let i = 0; i < 50; i++) {
+    const close = px - 460;
+    bars.push({
+      time: startDay + i * DAY,
+      open: px,
+      high: px + 260,
+      low: close - 320,
+      close,
+      volume: 1800,
+    });
+    px = close;
+  }
+  const closedEnd = bars.at(-1).time + DAY;
+  const lastClose = bars.at(-1).close;
+  const liveBar = { time: closedEnd, open: lastClose, high: lastClose + 200, low: lastClose - 1200, close: lastClose + 60, volume: 1100 };
+  const tradeFlow = analyzeTradeFlow(Array.from({ length: 16 }, (_, i) => ({
+    id: 'x' + i, price: liveBar.close, qty: 0.4, time: (closedEnd + 3600) * 1000 - (16 - i) * 1000, side: i < 12 ? 'buy' : 'sell',
+  })), { nowMs: (closedEnd + 3600) * 1000 });
+
+  const pov = buildStudyPov({
+    bars,
+    instrument,
+    interval: '1d',
+    nowSeconds: closedEnd + 3600,
+    confirmedThrough: closedEnd,
+    liveBar,
+    liveQuote: { price: liveBar.close },
+    orderBook: { bids: [[liveBar.close - 10, 8]], asks: [[liveBar.close + 10, 3]] },
+    tradeFlow,
+    includeLive: true,
+  });
+
+  assert.equal(pov.ready, true);
+  const rsiFactor = pov.outlook.factors.find(f => f.label === 'RSI momentum');
+  assert.match(rsiFactor.state, /Oversold/i, 'RSI <= 30 must be labeled Oversold, never Heavy');
+  const tapeFactor = pov.outlook.factors.find(f => f.label === 'Executed tape');
+  assert.ok(tapeFactor && tapeFactor.tone === 'up', 'Live executed buying tape must surface as an explicit factor');
+  assert.equal(pov.outlook.validity.hasTape, true);
+  // Ensure summary never mentions 20-bar VWAP twice in a row
+  const vwapMentions = (pov.outlook.summary.match(/20-bar VWAP/g) || []).length;
+  assert.ok(vwapMentions <= 1, `Expected <= 1 mention of 20-bar VWAP in summary, got ${vwapMentions}: ${pov.outlook.summary}`);
+});
+
+test('Stage 7: Analyst Research computes 90-day candle analytics, scenario ladder, stance mix, news match & coverage matrix', () => {
+  const dailyBars = Array.from({ length: 90 }, (_, i) => {
+    const close = 52000 + Math.sin(i / 6) * 4500 - i * 40;
+    return { time: startDay + i * DAY, open: close - 200, high: close + 600, low: close - 600, close, volume: 15000 };
+  });
+  const metrics = computeCandleMetrics(dailyBars);
+  assert.equal(metrics.days, 90);
+  assert.ok(Number.isFinite(metrics.annVol30dPct) && metrics.annVol30dPct > 0);
+  assert.ok(Number.isFinite(metrics.sma50));
+
+  const news = [
+    { title: 'Bitcoin ETF inflows accelerate across institutional desks', source: 'CoinDesk', url: 'https://coindesk.com/btc-1', publishedAt: new Date().toISOString() },
+    { title: 'Solana DEX volumes set quarterly high', source: 'The Block', url: 'https://theblock.co/sol-1', publishedAt: new Date().toISOString() },
+  ];
+  assert.equal(filterAssetNews(news, { symbol: 'BTC', name: 'Bitcoin' }).length, 1);
+
+  const html = analystPanel('btc-bitcoin', { price: 48000, change: -2.1, change7d: -8.5, marketCap: 9.5e11, volume: 4.5e10 }, { candleMetrics: metrics, newsItems: news });
+  assert.match(html, /analyst-price-svg/);
+  assert.match(html, /scenario-ladder-box/);
+  assert.match(html, /stance-bar-track/);
+  assert.match(html, /Bullish thesis drivers/);
+  assert.match(html, /Live market headlines for BTC/);
+
+  const matrix = renderCoverageMatrix([{ id: 'btc-bitcoin', symbol: 'BTC', price: 48000, change: -2.1, change7d: -8.5, marketCap: 9.5e11, volume: 4.5e10 }], 'btc-bitcoin');
+  assert.match(matrix, /Institutional coverage overview/);
+  assert.match(matrix, /matrix-active/);
 });

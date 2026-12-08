@@ -5,12 +5,13 @@ import {rangeForPreset,zoomRange,windowInfo,classifyRange,historyCursor} from '.
 import {palette} from './theme.js';
 import {mergeCandleHistory,parseLiveQuote,usableQuote} from './market-integrity.js';
 import {parsePartialBook} from './live-market.js';
+import {normalizeTrade} from './order-flow.js';
 import {createChart,CandlestickSeries,BarSeries,LineSeries,ColorType,CrosshairMode,createSeriesMarkers} from 'lightweight-charts';
 import {renderStudies,normalizeStudyIds,STUDIES} from './studies.js';
 import {buildAutoSetup,chartSignalEvents} from './auto-setup.js';
 import {peakVolumeVwap,previousPeriodLevels,structureTools} from './structure-tools.js';
 import {heikinAshi,technicalSummary,normalizeCandles} from './analytics.js';
-import {AUTO_GUIDES,normalizePreferences} from './preferences.js';
+import {AUTO_GUIDES,TWO_POINT_DRAWINGS,normalizePreferences} from './preferences.js';
 import {api,peekApiCache} from './api.js';import {esc,download,toast} from './ui.js';
 import {chartScrollOptions,isChartTouch} from './phone-layout.js';
 const seconds={'1m':60,'5m':300,'15m':900,'1h':3600,'4h':14400,'1d':86400};
@@ -22,7 +23,7 @@ const sameBar=(a,b)=>a.time===b.time&&a.open===b.open&&a.high===b.high&&a.low===
 const types={candles:CandlestickSeries,bars:BarSeries,line:LineSeries,heikin:CandlestickSeries};
 export function parseStreamBar(d){const k=d?.k;if(!k)return null;return normalizeCandles([{time:Math.floor(+k.t/1000),open:+k.o,high:+k.h,low:+k.l,close:+k.c,volume:+k.v}])[0]??null;}
 export class TerminalChart {
- constructor({host,workspace,save,onQuote,onSummary,onBook,onStatus,onDrawings,onWindow,phoneView,deskMode='pro'}){Object.assign(this,{host,workspace,save,onQuote,onSummary,onBook,onStatus,onDrawings,onWindow,phoneView,deskMode});this.studyBars=[];this.bars=[];this.visibleSignals=[];this.confirmedThrough=0;this.latestSnapshotAt=0;this.confirmedStreamBars=new Set();this.analysisRevision=0;this.generation=0;this.drawMode='cursor';this.pendingPoint=null;this.disposed=false;this.historyStatus='idle';this.indicators={ema:true,sma:false,bb:false,vwap:false};this.period=20;this.rsiPeriod=14;this.oscillator='rsi';this.style='candles';this.interval='1h';this.instrument={venue:'binance',symbol:'BTCUSDT',base:'BTC',quote:'USDT'};this.streamState='connecting';this.lastStream=0;this.liveRevision=0;this.barRevisions=new Map();this.barEvents=new Map();const p=normalizePreferences(workspace.preferences);this.indicators=p.indicators;this.period=p.period;this.smaPeriods=p.smaPeriods;this.rsiPeriod=p.rsiPeriod;this.oscillator=p.oscillator;this.autoGuide=deskMode==='basic'&&['zones','profile'].includes(p.autoGuide)?'range':p.autoGuide;this.signalKinds=p.signalKinds;const defaultStudies=!p.studyIds&&p.indicators.ema&&!p.indicators.sma&&!p.indicators.bb&&!p.indicators.vwap&&p.oscillator==='rsi'?['ema','supertrend','rsi','volume']:[...Object.keys(p.indicators).filter(x=>p.indicators[x]),p.oscillator];this.studyIds=normalizeStudyIds((deskMode==='basic'?p.basicStudyIds??p.studyIds:p.studyIds)??defaultStudies);this.style=p.style;this.markers=p.markers;this.viewPreset=p.view;}
+ constructor({host,workspace,save,onQuote,onSummary,onBook,onTrade,onStatus,onDrawings,onToolChange,onWindow,phoneView,deskMode='pro'}){Object.assign(this,{host,workspace,save,onQuote,onSummary,onBook,onTrade,onStatus,onDrawings,onToolChange,onWindow,phoneView,deskMode});this.studyBars=[];this.bars=[];this.visibleSignals=[];this.confirmedThrough=0;this.latestSnapshotAt=0;this.confirmedStreamBars=new Set();this.analysisRevision=0;this.generation=0;this.drawMode='cursor';this.magnet=false;this.pendingPoint=null;this.previewPoint=null;this.drawPointerDown=null;this.previewFrame=0;this.disposed=false;this.historyStatus='idle';this.indicators={ema:true,sma:false,bb:false,vwap:false};this.period=20;this.rsiPeriod=14;this.oscillator='rsi';this.style='candles';this.interval='1h';this.instrument={venue:'binance',symbol:'BTCUSDT',base:'BTC',quote:'USDT'};this.streamState='connecting';this.lastStream=0;this.liveRevision=0;this.barRevisions=new Map();this.barEvents=new Map();const p=normalizePreferences(workspace.preferences);this.indicators=p.indicators;this.period=p.period;this.smaPeriods=p.smaPeriods;this.rsiPeriod=p.rsiPeriod;this.oscillator=p.oscillator;this.autoGuide=deskMode==='basic'&&['zones','profile'].includes(p.autoGuide)?'range':p.autoGuide;this.signalKinds=p.signalKinds;const defaultStudies=!p.studyIds&&p.indicators.ema&&!p.indicators.sma&&!p.indicators.bb&&!p.indicators.vwap&&p.oscillator==='rsi'?['ema','supertrend','rsi','volume']:[...Object.keys(p.indicators).filter(x=>p.indicators[x]),p.oscillator];this.studyIds=normalizeStudyIds((deskMode==='basic'?p.basicStudyIds??p.studyIds:p.studyIds)??defaultStudies);this.style=p.style;this.markers=p.markers;this.viewPreset=p.view;}
  activeStudies(){return this.studyIds.filter(id=>this.deskMode==='pro'||!STUDIES[id]?.proOnly);}
  get key(){return `${this.instrument.venue}:${this.instrument.symbol}:${this.interval}`;}
  status(s){if(this.streamState!==s){this.streamState=s;this.onStatus(s);}}
@@ -35,7 +36,7 @@ export class TerminalChart {
   this.clearSignalFocus();
   this.lastRangeGesture=null;this.historyRetryAt=0;
   this.referenceDays=[];this.referenceRequest=null;this.referenceCursor=null;this.referenceRetryAt=0;this.periodBeforeAt=null;
-  this.instrument=instrument;this.interval=interval;this.historyAnchor=before;this.generation++;const gen=this.generation;this.stopNetwork();this.networkController=new AbortController();this.gestureController?.abort();this.liveRevision=0;this.confirmedThrough=0;this.latestSnapshotAt=0;this.confirmedStreamBars.clear();this.studyBars=[];this.visibleSignals=[];this.markerDescriptions=null;this.autoSetup=null;this.barRevisions=new Map();this.barEvents=new Map();this.observer?.disconnect();this.chart?.remove();this.chart=null;this.series=null;this.svg=null;this.bars=[];this.historyStatus='idle';this.historyNotice='';this.quote=initialQuote;this.candleMeta=null;this.lastStream=0;this.lastSocketFrame=0;this.reconnectAttempt=0;this.wsEndpointIdx=0;this.lastKlineReceived=0;this.lastBookAt=0;this.bookSequence=0;this.pendingPoint=null;this.lastLiveSummaryAt=0;this.lastLiveSummaryPrice=null;this.status('loading');this.onWindow?.({visible:0,total:0,start:null,end:null});this.onQuote(initialQuote);this.onBook(null);this.onSummary({ready:false});this.onDrawings();
+  this.instrument=instrument;this.interval=interval;this.historyAnchor=before;this.generation++;const gen=this.generation;this.stopNetwork();this.networkController=new AbortController();this.gestureController?.abort();this.liveRevision=0;this.confirmedThrough=0;this.latestSnapshotAt=0;this.confirmedStreamBars.clear();this.studyBars=[];this.visibleSignals=[];this.markerDescriptions=null;this.autoSetup=null;this.barRevisions=new Map();this.barEvents=new Map();this.observer?.disconnect();this.chart?.remove();this.chart=null;this.series=null;this.svg=null;this.bars=[];this.historyStatus='idle';this.historyNotice='';this.quote=initialQuote;this.candleMeta=null;this.lastStream=0;this.lastSocketFrame=0;this.reconnectAttempt=0;this.wsEndpointIdx=0;this.lastKlineReceived=0;this.lastBookAt=0;this.lastTradeAt=0;this.bookSequence=0;this.pendingPoint=null;this.previewPoint=null;this.drawPointerDown=null;this.lastLiveSummaryAt=0;this.lastLiveSummaryPrice=null;this.status('loading');this.onWindow?.({visible:0,total:0,start:null,end:null});this.onQuote(initialQuote);this.onBook(null);this.onTrade?.(null);this.onSummary({ready:false});this.onDrawings();
 
   const candlePath=`candles?venue=${instrument.venue}&symbol=${instrument.symbol}&interval=${interval}${before?'&before='+before:''}`;
   const warm=!before?peekApiCache(candlePath,{maxAgeMs:300_000}):null;
@@ -104,19 +105,106 @@ export class TerminalChart {
   this.series=this.chart.addSeries(types[this.style],options);const display=this.style==='heikin'?heikinAshi(this.bars):this.bars;this.series.setData(this.style==='line'?display.map(b=>({time:b.time,value:b.close})):display);this.seriesFirstTime=this.bars[0]?.time;this.seriesLastTime=this.bars.at(-1)?.time;
   this.studyView=null;this.anchoredVwapSeries=null;this.host.classList.remove('stacked-study-panes');this.markerApi=createSeriesMarkers(this.series,[]);this.renderIndicators();
   if(range)this.chart.timeScale().setVisibleLogicalRange(range);else this.setViewPreset(this.viewPreset==='recent'?'recent':'all');this.notifyWindow();
-  this.chart.subscribeCrosshairMove(p=>{const el=this.host.querySelector('.crosshair-hud');if(!el)return;const b=p.seriesData.get(this.series),show=value=>displayPrice(value,this.instrument.quote);el.textContent=b?('open'in b?`O ${show(b.open)}   H ${show(b.high)}   L ${show(b.low)}   C ${show(b.close)}`:`Price ${show(b.value)}`)+(this.markerDescriptions?.has(p.time)?' · '+this.markerDescriptions.get(p.time):''):'';});
-  this.chart.subscribeClick(p=>{if(this.drawMode==='cursor'||!p.point||!p.time||(p.paneIndex!==undefined&&p.paneIndex!==0))return;const value=this.series.coordinateToPrice(p.point.y);if(!Number.isFinite(value)||value<=0)return;const point={time:+p.time,price:value};if(this.drawMode==='horizontal'||this.drawMode==='label'){this.addDrawing([point]);}else if(this.pendingPoint){this.addDrawing([this.pendingPoint,point]);this.pendingPoint=null;}else{this.pendingPoint=point;toast('Click the second anchor on the price chart.');}});
+  this.chart.subscribeCrosshairMove(p=>{
+   const el=this.host.querySelector('.crosshair-hud');
+   if(el){
+    const b=p.seriesData.get(this.series),show=value=>displayPrice(value,this.instrument.quote);
+    el.textContent=b?('open'in b?`O ${show(b.open)}   H ${show(b.high)}   L ${show(b.low)}   C ${show(b.close)}`:`Price ${show(b.value)}`)+(this.markerDescriptions?.has(p.time)?' · '+this.markerDescriptions.get(p.time):''):'';
+   }
+  });
   this.gestureController?.abort();
   this.gestureController=new AbortController();
+  const drawSignal={signal:this.gestureController.signal};
   const listenerOptions={capture:true,passive:true,signal:this.gestureController.signal};
+  // Native pointer-driven drawing handler avoids Lightweight Charts' 500ms double-click suppression
+  // and supports both Click-Move-Click (at any speed) and Press-Drag-Release on desktop & touch.
+  el.addEventListener('pointerdown',event=>{
+   if(this.drawMode==='cursor'||event.button!==0||event.isPrimary===false)return;
+   const pos=this.pointerToChartCoords(event);
+   if(!pos||pos.x<0||pos.x>pos.plotWidth||pos.y<0)return;
+   if(pos.y>pos.paneHeight){
+    if(pos.y<pos.height-26)toast('Click inside the upper price candle pane to draw.');
+    return;
+   }
+   if(this.drawMode==='erase'){
+    this.drawPointerDown={x:pos.x,y:pos.y,pointerId:event.pointerId,hadPending:false};
+    return;
+   }
+   const point=this.resolveChartPoint({point:{x:pos.x,y:pos.y}});
+   if(!point){toast('Click inside the price range above $0 to draw.');return;}
+   const hadPending=Boolean(this.pendingPoint);
+   this.drawPointerDown={x:pos.x,y:pos.y,pointerId:event.pointerId,hadPending};
+   if(TWO_POINT_DRAWINGS.has(this.drawMode)&&!hadPending){
+    this.pendingPoint=point;this.previewPoint=point;this.draw();
+   }
+  },drawSignal);
+  el.addEventListener('pointermove',event=>{
+   if(this.drawMode==='cursor'||!this.pendingPoint||!TWO_POINT_DRAWINGS.has(this.drawMode))return;
+   const pos=this.pointerToChartCoords(event);
+   if(!pos||pos.x<0||pos.x>pos.plotWidth||pos.y<0||pos.y>pos.paneHeight)return;
+   const next=this.resolveChartPoint({point:{x:pos.x,y:pos.y}});
+   if(next){
+    this.previewPoint=next;
+    if(!this.previewFrame){
+     this.previewFrame=requestAnimationFrame(()=>{this.previewFrame=0;if(!this.disposed)this.draw();});
+    }
+   }
+  },drawSignal);
+  window.addEventListener('pointerup',event=>{
+   const down=this.drawPointerDown;
+   this.drawPointerDown=null;
+   if(!down||this.drawMode==='cursor')return;
+   if(event.pointerId!==undefined&&down.pointerId!==undefined&&event.pointerId!==down.pointerId)return;
+   const pos=this.pointerToChartCoords(event);
+   if(!pos)return;
+   const insidePlot=el.contains(event.target)&&pos.x>=0&&pos.x<=pos.plotWidth&&pos.y>=0&&pos.y<=pos.paneHeight;
+   const dragDist=Math.hypot(pos.x-down.x,pos.y-down.y);
+   if(this.drawMode==='erase'){
+    if(!insidePlot||dragDist>=14)return;
+    const target=this.findDrawingNear(pos.x,pos.y);
+    if(target){
+     this.workspace.drawings[this.key]=(this.workspace.drawings[this.key]??[]).filter(x=>x.id!==target.id);
+     this.save();this.draw();this.onDrawings();
+     toast('Drawing erased.');
+    }else toast('Click directly on a manual drawing to erase it.');
+    return;
+   }
+   if(!TWO_POINT_DRAWINGS.has(this.drawMode)){
+    if(!insidePlot||dragDist>=14)return;
+    const point=this.resolveChartPoint({point:{x:pos.x,y:pos.y}});
+    if(!point)return;
+    this.addDrawing([point]);
+    this.setTool('cursor');
+    return;
+   }
+   if(!down.hadPending&&dragDist<14){
+    if(insidePlot)toast('Move pointer and click the second anchor (Esc to cancel).');
+    return;
+   }
+   if(down.hadPending&&!insidePlot)return;
+   const cx=Math.max(0,Math.min(pos.plotWidth,pos.x));
+   const cy=Math.max(0,Math.min(pos.paneHeight,pos.y));
+   const point=this.resolveChartPoint({point:{x:cx,y:cy}});
+   if(!point||!this.pendingPoint)return;
+   const x1=this.resolveTimeCoord(this.pendingPoint.time),y1=this.series.priceToCoordinate(this.pendingPoint.price);
+   const x2=this.resolveTimeCoord(point.time),y2=this.series.priceToCoordinate(point.price);
+   if(Number.isFinite(x1)&&Number.isFinite(y1)&&Number.isFinite(x2)&&Number.isFinite(y2)&&Math.hypot(x2-x1,y2-y1)<8){
+    toast('Second anchor is too close — move further away on the chart.');
+    return;
+   }
+   this.addDrawing([this.pendingPoint,point]);
+   this.pendingPoint=null;this.previewPoint=null;
+   this.setTool('cursor');
+  },drawSignal);
+  window.addEventListener('pointercancel',()=>{this.drawPointerDown=null;},drawSignal);
   const gesture=()=>{this.markViewportGesture();this.scheduleRangeRender();};
   let touchStart;
   this.host.addEventListener('wheel',gesture,listenerOptions);
   this.host.addEventListener('touchstart',event=>{touchStart=event.touches[0];},listenerOptions);
   this.host.addEventListener('touchmove',event=>{
-   if(!this.phoneView?.matches||isChartTouch(touchStart,event.touches))gesture();
+   if(this.drawMode==='cursor'&&(!this.phoneView?.matches||isChartTouch(touchStart,event.touches)))gesture();
   },listenerOptions);
-  this.host.addEventListener('pointermove',event=>{if(event.buttons&&event.pointerType!=='touch')gesture();},listenerOptions);
+  this.host.addEventListener('pointermove',event=>{if(this.drawMode==='cursor'&&event.buttons&&event.pointerType!=='touch')gesture();},listenerOptions);
   this.chart.timeScale().subscribeVisibleLogicalRangeChange(()=>this.scheduleRangeRender());
   this.chart.timeScale().subscribeSizeChange(()=>{
    if(['all','recent'].includes(this.viewPreset))requestAnimationFrame(()=>this.resizeView());
@@ -149,6 +237,7 @@ export class TerminalChart {
    this.host.classList.toggle('stacked-study-panes',panes.length>2);
    for(const pane of panes.slice(1))pane.setHeight(96);
    if(panes.length>1)panes[0].setHeight(Math.max(140,this.host.clientHeight-22-96*(panes.length-1)));
+   else if(panes.length===1&&this.host.clientHeight>60)panes[0].setHeight(this.host.clientHeight);
   }
   this.draw();
  }
@@ -414,6 +503,7 @@ export class TerminalChart {
   const current=()=>gen===this.generation&&!this.disposed;
   this.pollingPromise=Promise.allSettled([
    this.deskMode==='pro'?this.fetch(`book?venue=${venue}&symbol=${symbol}`).then(r=>{if(current()&&Date.now()-(this.lastBookAt??0)>5000)this.onBook(r);}).catch(()=>{if(current()&&Date.now()-(this.lastBookAt??0)>5000)this.onBook(null);}):Promise.resolve(),
+   this.deskMode==='pro'&&Date.now()-(this.lastTradeAt??0)>6000?this.fetch(`trades?venue=${venue}&symbol=${symbol}`).then(r=>{if(current()&&Array.isArray(r.data?.trades))this.onTrade?.({kind:'snapshot',trades:r.data.trades,provider:r.provider,cache:r.cache,fetchedAt:r.fetchedAt});}).catch(()=>{}):Promise.resolve(),
    this.fetch(`ticker?venue=${venue}&symbol=${symbol}`).then(r=>{if(!current()||this.freshStream())return;const d=r.data,value=+(d.lastPrice??d.last),open=+(d.openPrice??d.open),time=Date.parse(d.observedAt??r.fetchedAt),previous=Date.parse(this.quote?.updatedAt);if(!Number.isFinite(value)||value<=0||!Number.isFinite(time)||Number.isFinite(previous)&&time<=previous)return;this.quote={venue,symbol,price:value,change:d.priceChangePercent!==null&&d.priceChangePercent!==''&&Number.isFinite(+d.priceChangePercent)?+d.priceChangePercent:open>0?(value/open-1)*100:null,high:+(d.highPrice??d.high)||null,low:+(d.lowPrice??d.low)||null,updatedAt:new Date(time).toISOString(),stale:r.cache==='stale',source:'REST'};this.onQuote(this.quote);this.applyLiveQuoteToFormingBar(this.quote);this.scheduleLiveSummary(this.quote.price);}),
    (!this.freshStream()||venue==='coinbase'||Date.now()-(this.lastKlineReceived??0)>15000)?this.fetch(`candles?venue=${venue}&symbol=${symbol}&interval=${this.interval}`).then(r=>{if(current())this.applyHistory(r,revision,requestedAt);}).catch(()=>{if(current()&&!this.freshStream())this.status('delayed');}):Promise.resolve()
   ]).finally(()=>{if(this.pollToken===token){this.polling=false;this.pollingPromise=null;}});
@@ -425,7 +515,7 @@ export class TerminalChart {
  }
  connect(gen,{reconcileOnOpen=true}={}){
   if(this.disposed||gen!==this.generation)return;const {venue,symbol}=this.instrument;
-  const streams=`${symbol.toLowerCase()}@kline_${this.interval}/${symbol.toLowerCase()}@ticker${this.deskMode==='pro'?'/'+symbol.toLowerCase()+'@depth20':''}`;
+  const streams=`${symbol.toLowerCase()}@kline_${this.interval}/${symbol.toLowerCase()}@ticker${this.deskMode==='pro'?'/'+symbol.toLowerCase()+'@depth20/'+symbol.toLowerCase()+'@aggTrade':''}`;
   const binanceHosts=['wss://data-stream.binance.vision/stream?streams=','wss://stream.binance.com:9443/stream?streams='];
   const endpoint=venue==='binance'?binanceHosts[(this.wsEndpointIdx??0)%binanceHosts.length]+streams:'wss://ws-feed.exchange.coinbase.com';
   if(this.socket)return;
@@ -442,7 +532,7 @@ export class TerminalChart {
   socket.onopen=()=>{
    if(!current())return;
    if(venue==='coinbase'){
-    try{socket.send(JSON.stringify({type:'subscribe',product_ids:[symbol],channels:['ticker','heartbeat']}));}
+    try{socket.send(JSON.stringify({type:'subscribe',product_ids:[symbol],channels:this.deskMode==='pro'?['ticker','matches','heartbeat']:['ticker','heartbeat']}));}
     catch{this.retrySocket(gen,socket);return;}
    }
    if(reconcileOnOpen&&this.bars.length)this.reconcile(gen);
@@ -459,6 +549,14 @@ export class TerminalChart {
     this.lastBookAt=Date.now();
     this.lastSocketFrame=this.lastBookAt;
     this.onBook({data:book,provider:'Binance WebSocket',cache:'live',fetchedAt:new Date().toISOString()});
+    return;
+   }
+   if(message.e==='aggTrade'||(venue==='coinbase'&&(message.type==='match'||message.type==='last_match')&&message.product_id===symbol)){
+    const trade=normalizeTrade(message,venue);
+    if(!trade)return;
+    this.lastTradeAt=Date.now();
+    this.lastSocketFrame=this.lastTradeAt;
+    this.onTrade?.({kind:'live',trade,provider:venue==='binance'?'Binance WebSocket':'Coinbase WebSocket',fetchedAt:new Date().toISOString()});
     return;
    }
    if(message.e==='kline'){
@@ -625,8 +723,169 @@ export class TerminalChart {
  setViewPreset(preset){if(!this.chart||!['all','recent'].includes(preset))return;this.viewPreset=preset;this.lastRangeGesture=null;if(preset==='all')this.chart.timeScale().fitContent();else this.chart.timeScale().setVisibleLogicalRange(rangeForPreset(this.bars.length,preset));this.notifyWindow();}
  zoom(factor){if(!this.chart)return;const range=zoomRange(this.chart.timeScale().getVisibleLogicalRange(),factor,this.bars.length);if(range){this.viewPreset='custom';this.chart.timeScale().setVisibleLogicalRange(range);this.notifyWindow();if(factor>1&&range.from<HISTORY_EDGE)this.loadOlder({automatic:true});}}
  syncScrollOptions(){this.chart?.applyOptions({handleScroll:chartScrollOptions(this.drawMode,this.phoneView?.matches)});}
- setTool(mode,label=''){this.drawMode=mode;this.drawLabel=label;this.pendingPoint=null;this.syncScrollOptions();this.host.classList.toggle('drawing',mode!=='cursor');}
- addDrawing(points){const a=this.workspace.drawings[this.key]??=[];if(a.length>=40){toast('Maximum 40 drawings per chart.');return;}a.push({id:crypto.randomUUID(),type:this.drawMode,points,label:this.drawLabel||''});this.save();this.draw();this.onDrawings();toast('Drawing saved. Edit its levels in Drawings.');}
+ setMagnet(value){this.magnet=Boolean(value);}
+ setTool(mode,label=''){
+  this.drawMode=mode;
+  this.drawLabel=(label||'').trim();
+  this.pendingPoint=null;this.previewPoint=null;this.drawPointerDown=null;
+  this.syncScrollOptions();
+  this.host.classList.toggle('drawing',mode!=='cursor');
+  this.onToolChange?.(mode);
+  this.draw();
+ }
+ pointerToChartCoords(event){
+  const surface=this.host?.querySelector('.chart-canvas')??this.host;
+  if(!surface||!this.chart)return null;
+  const rect=surface.getBoundingClientRect();
+  const x=event.clientX-rect.left,y=event.clientY-rect.top;
+  const plotWidth=this.chart.timeScale().width();
+  const paneHeight=this.chart.panes()[0]?.getHeight()??rect.height;
+  return {x,y,plotWidth,paneHeight,height:rect.height};
+ }
+ resolveTimeCoord(timestamp){
+  if(!this.chart||!Number.isFinite(timestamp))return null;
+  const scale=this.chart.timeScale();
+  const direct=scale.timeToCoordinate(timestamp);
+  if(Number.isFinite(direct))return direct;
+  if(!this.bars.length)return null;
+  const step=seconds[this.interval]||3600;
+  const first=this.bars[0],last=this.bars.at(-1);
+  let logical;
+  if(timestamp<=first.time){
+   logical=(timestamp-first.time)/step;
+  }else if(timestamp>=last.time){
+   logical=(this.bars.length-1)+(timestamp-last.time)/step;
+  }else{
+   let lo=0,hi=this.bars.length-1;
+   while(lo<hi){const mid=(lo+hi)>>1;if(this.bars[mid].time<timestamp)lo=mid+1;else hi=mid;}
+   const prev=this.bars[Math.max(0,lo-1)],curr=this.bars[lo];
+   const span=Math.max(1,curr.time-prev.time);
+   logical=Math.max(0,lo-1)+(timestamp-prev.time)/span;
+  }
+  const coord=scale.logicalToCoordinate(logical);
+  return Number.isFinite(coord)?coord:null;
+ }
+ resolveChartPoint(param){
+  if(!this.chart||!this.series||!param?.point||!this.bars.length)return null;
+  let value=this.series.coordinateToPrice(param.point.y);
+  if(!Number.isFinite(value)||value<=0)return null;
+  const step=seconds[this.interval]||3600;
+  let time=Number.isFinite(+param.time)?+param.time:null;
+  if(time===null){
+   const logical=this.chart.timeScale().coordinateToLogical(param.point.x);
+   if(!Number.isFinite(logical))return null;
+   const idx=Math.round(logical);
+   if(idx>=0&&idx<this.bars.length)time=this.bars[idx].time;
+   else if(idx<0)time=this.bars[0].time+idx*step;
+   else time=this.bars.at(-1).time+(idx-(this.bars.length-1))*step;
+  }
+  if(!Number.isFinite(time)||time<=0)return null;
+  if(this.magnet){
+   const bar=this.bars.find(b=>b.time===time);
+   if(bar){
+    const candidates=[bar.open,bar.high,bar.low,bar.close];
+    let best=candidates[0],bestDist=Infinity;
+    for(const c of candidates){
+     const cy=this.series.priceToCoordinate(c);
+     const d=Number.isFinite(cy)?Math.abs(cy-param.point.y):Infinity;
+     if(d<bestDist){bestDist=d;best=c;}
+    }
+    if(bestDist<=28&&best>0)value=best;
+   }
+  }
+  return {time,price:value};
+ }
+ findDrawingNear(px,py){
+  const manual=this.workspace.drawings[this.key]??[];
+  if(!manual.length||!this.chart||!this.series)return null;
+  const plotWidth=this.chart.timeScale().width(),paneHeight=this.chart.panes()[0]?.getHeight()??this.host.clientHeight;
+  const distToSeg=(x,y,x1,y1,x2,y2)=>{
+   const dx=x2-x1,dy=y2-y1,lenSq=dx*dx+dy*dy;
+   if(lenSq<1e-6)return Math.hypot(x-x1,y-y1);
+   const t=Math.max(0,Math.min(1,((x-x1)*dx+(y-y1)*dy)/lenSq));
+   return Math.hypot(x-(x1+t*dx),y-(y1+t*dy));
+  };
+  let best=null,bestDist=16;
+  for(let i=manual.length-1;i>=0;i--){
+   const d=manual[i];
+   const pts=d.points.map(pt=>({x:this.resolveTimeCoord(pt.time),y:this.series.priceToCoordinate(pt.price)}));
+   const [a,b]=pts;
+   let dist=Infinity;
+   if(d.type==='horizontal'&&Number.isFinite(a?.y))dist=Math.abs(py-a.y);
+   else if(d.type==='vertical'&&Number.isFinite(a?.x))dist=Math.abs(px-a.x);
+   else if(d.type==='label'&&Number.isFinite(a?.x)&&Number.isFinite(a?.y))dist=Math.hypot(px-a.x,py-a.y);
+   else if(b&&[a?.x,a?.y,b.x,b.y].every(Number.isFinite)){
+    if(d.type==='trend')dist=distToSeg(px,py,a.x,a.y,b.x,b.y);
+    else if(d.type==='ray'){
+     const dx=b.x-a.x,dy=b.y-a.y;
+     let ex=b.x,ey=b.y;
+     if(Math.abs(dx)>1e-3){const t=(dx>0?plotWidth-a.x:-a.x)/dx;if(t>1){ex=a.x+dx*t;ey=a.y+dy*t;}}
+     dist=distToSeg(px,py,a.x,a.y,ex,ey);
+    }else if(d.type==='rect'||d.type==='measure'){
+     const lx=Math.min(a.x,b.x),rx=Math.max(a.x,b.x),ty=Math.min(a.y,b.y),by=Math.max(a.y,b.y);
+     dist=px>=lx-6&&px<=rx+6&&py>=ty-6&&py<=by+6?0:Math.min(distToSeg(px,py,lx,ty,rx,ty),distToSeg(px,py,lx,by,rx,by),distToSeg(px,py,lx,ty,lx,by),distToSeg(px,py,rx,ty,rx,by));
+    }else if(d.type==='fib'){
+     const lx=Math.min(a.x,b.x),rx=Math.max(lx+60,Math.max(a.x,b.x));
+     for(const r of [0,.236,.382,.5,.618,.786,1]){
+      const fy=a.y+(b.y-a.y)*r;
+      dist=Math.min(dist,distToSeg(px,py,lx,fy,rx,fy));
+     }
+    }
+   }
+   if(dist<=bestDist){bestDist=dist;best=d;}
+  }
+  return best;
+ }
+ undoDrawing(){
+  const list=this.workspace.drawings[this.key]??[];
+  if(!list.length){toast('No manual drawings to undo on this chart.');return false;}
+  list.pop();
+  this.save();this.draw();this.onDrawings();
+  toast('Removed last drawing.');
+  return true;
+ }
+ clearDrawings(){
+  const had=(this.workspace.drawings[this.key]?.length??0)>0||Boolean(this.pendingPoint);
+  this.workspace.drawings[this.key]=[];
+  this.pendingPoint=null;this.previewPoint=null;
+  this.save();this.draw();this.onDrawings();
+  return had;
+ }
+ clearAllVisuals(){
+  this.studyIds=[];
+  if(Array.isArray(this.workspace.customStudies)){
+   for(const cs of this.workspace.customStudies)cs.enabled=false;
+  }
+  this.autoGuide='none';
+  this.manualDrawing=false;
+  this.signalKinds=[];
+  this.markers=false;
+  this.visibleSignals=[];
+  this.signalMarks=[];
+  this.markerDescriptions=new Map();
+  this.clearSignalFocus();
+  this.markerApi?.setMarkers([]);
+  if(this.anchoredVwapSeries&&this.chart){
+   try{this.chart.removeSeries(this.anchoredVwapSeries);}catch{}
+   this.anchoredVwapSeries=null;
+  }
+  this.workspace.drawings[this.key]=[];
+  this.pendingPoint=null;this.previewPoint=null;
+  this.setTool('cursor');
+  this.save();
+  if(this.bars.length)this.renderIndicators();
+  this.draw();
+  this.onDrawings();
+ }
+ addDrawing(points){
+  const a=this.workspace.drawings[this.key]??=[];
+  if(a.length>=40){toast('Maximum 40 drawings per chart. Clear or delete old ones first.');return;}
+  const defaultLabels={horizontal:'Level',vertical:'Event',trend:'Trend',ray:'Ray',fib:'Fib',rect:'Zone',measure:'Measure',label:'Note'};
+  const label=(this.drawLabel||'').trim()||defaultLabels[this.drawMode]||'';
+  a.push({id:crypto.randomUUID(),type:this.drawMode,points,label});
+  this.save();this.draw();this.onDrawings();
+  toast(`${defaultLabels[this.drawMode]??'Drawing'} saved. Use Eraser, Undo or Saved drawings to edit.`);
+ }
  draw(){
   if(!this.chart||!this.svg)return;
   const guidePrefix={'auto-all':'auto-all-',range:'range-',trend:'swing-trend',fibonacci:'fibonacci-',zones:'zones-',structure:'structure-',fvg:'fvg-','order-blocks':'order-blocks-','atr-bands':'atr-bands-',profile:'profile-','prev-day':'prev-day-','prev-week':'prev-week-','daily-pivots':'daily-pivots-'}[this.autoGuide];
@@ -634,14 +893,17 @@ export class TerminalChart {
    ? (this.autoSetup?.guides??[]).filter(({id})=>id.startsWith(guidePrefix))
    : [];
   const manual=this.deskMode==='pro'?this.workspace.drawings[this.key]??[]:[];
-  if(!automatic.length&&!manual.length){
+  const preview=this.deskMode==='pro'&&this.pendingPoint&&this.previewPoint&&TWO_POINT_DRAWINGS.has(this.drawMode)
+   ? [{id:'__preview__',type:this.drawMode,points:[this.pendingPoint,this.previewPoint],label:this.drawLabel||'',_preview:true}]
+   : [];
+  if(!automatic.length&&!manual.length&&!preview.length){
    if(this.svg.childElementCount)this.svg.replaceChildren();
    return;
   }
   const colors=palette(),scale=this.chart.timeScale();
   const {clientWidth:width,clientHeight:height}=this.host;
   const plotWidth=scale.width(),paneHeight=this.chart.panes()[0]?.getHeight()??height;
-  const anchors=drawing=>drawing.points.map(({time,price})=>({x:scale.timeToCoordinate(time),y:this.series.priceToCoordinate(price)}));
+  const anchors=drawing=>drawing.points.map(({time,price})=>({x:this.resolveTimeCoord(time),y:this.series.priceToCoordinate(price)}));
   const timeAfter=timestamp=>{
    let left=0,right=this.bars.length;
    while(left<right){const mid=(left+right)>>1;if(this.bars[mid].time<timestamp)left=mid+1;else right=mid;}
@@ -649,7 +911,6 @@ export class TerminalChart {
    return Number.isFinite(nearest)?scale.timeToCoordinate(nearest):null;
   };
   const compactPlot=plotWidth<460;
-  const labelX=x=>Math.max(8,Math.min(x,plotWidth-(compactPlot?86:104)));
   const placedLabels=[];
   const placeY=(rawY,xAnchor,minGap=compactPlot?16:18)=>{
    let y=Math.max(14,Math.min(paneHeight-8,rawY));
@@ -664,15 +925,15 @@ export class TerminalChart {
    return y;
   };
   const pill=(text,x,y,color,align='end')=>{
-   const clean=esc(text.slice(0,compactPlot?14:26));
-   const charW=compactPlot?5.6:6.4;
+   const clean=esc(text.slice(0,compactPlot?20:36));
+   const charW=compactPlot?5.6:6.3;
    const fontSize=compactPlot?9:10;
-   const pillH=compactPlot?13.5:15;
-   const estWidth=Math.max(26,clean.length*charW+10);
+   const pillH=compactPlot?14:15.5;
+   const estWidth=Math.max(28,clean.length*charW+11);
    let rx=align==='end'?x-estWidth:align==='middle'?x-estWidth/2:x;
    rx=Math.max(4,Math.min(rx,Math.max(4,plotWidth-estWidth-6)));
-   const tx=rx+5;
-   return `<g class="auto-pill"><rect x="${rx.toFixed(1)}" y="${(y-pillH+3.5).toFixed(1)}" width="${estWidth.toFixed(1)}" height="${pillH.toFixed(1)}" rx="3.5" fill="${colors.panel}" fill-opacity="0.9" stroke="${color}" stroke-opacity="0.45" stroke-width="0.8"/><text x="${tx.toFixed(1)}" y="${y.toFixed(1)}" fill="${color}" font-size="${fontSize}" font-weight="600" text-anchor="start">${clean}</text></g>`;
+   const tx=rx+5.5;
+   return `<g class="auto-pill"><rect x="${rx.toFixed(1)}" y="${(y-pillH+3.5).toFixed(1)}" width="${estWidth.toFixed(1)}" height="${pillH.toFixed(1)}" rx="3.5" fill="${colors.panel}" fill-opacity="0.92" stroke="${color}" stroke-opacity="0.52" stroke-width="0.9"/><text x="${tx.toFixed(1)}" y="${y.toFixed(1)}" fill="${color}" font-size="${fontSize}" font-weight="600" text-anchor="start">${clean}</text></g>`;
   };
   const shortTitle=drawing=>{
    if(drawing.shortLabel)return drawing.shortLabel;
@@ -726,7 +987,6 @@ export class TerminalChart {
     const midY=placeY((first.y+y2)/2-6,midX,compactPlot?16:18);
     text=drawing.id==='fibonacci-leg'?'':pill(tag,midX,midY,color,'middle');
    }else if(isFib){
-    // Stack all 5 Fibonacci ratio pills cleanly inside the right breathing margin (Desktop & Phone).
     const fx=Math.max(44,plotWidth-4);
     const fy=placeY(first.y+3,fx,compactPlot?12.5:14.5);
     const clean=esc(tag);
@@ -747,20 +1007,95 @@ export class TerminalChart {
    }
    return line+text+(trend?`<circle cx="${x1}" cy="${first.y}" r="3.2" fill="${color}"/><circle cx="${x2}" cy="${y2}" r="3.2" fill="${color}"/>`:'');
   };
+  const step=seconds[this.interval]||3600;
   const manualLine=drawing=>{
-   const [first,second]=anchors(drawing),label=esc(drawing.label||drawing.type);
-   if(first.y===null)return '';
-   if(drawing.type==='horizontal')return `<line x1="0" y1="${first.y}" x2="${plotWidth}" y2="${first.y}" stroke="${colors.gold}" stroke-dasharray="5 4"/><text x="12" y="${first.y-7}" fill="${colors.gold}">${label} · ${esc(displayPrice(drawing.points[0].price,this.instrument.quote))}</text>`;
-   if(first.x===null)return '';
-   if(drawing.type==='label')return `<circle cx="${first.x}" cy="${first.y}" r="4" fill="${colors.accent}"/><text x="${first.x+8}" y="${first.y-7}" fill="${colors.text}">${label}</text>`;
-   if(!second||second.x===null||second.y===null)return '';
-   if(drawing.type==='trend')return `<line x1="${first.x}" y1="${first.y}" x2="${second.x}" y2="${second.y}" stroke="${colors.accent}" stroke-width="2"/><circle cx="${first.x}" cy="${first.y}" r="3" fill="${colors.accent}"/><circle cx="${second.x}" cy="${second.y}" r="3" fill="${colors.accent}"/>`;
-   const left=Math.min(first.x,second.x),right=Math.max(first.x,second.x);
+   const [first,second]=anchors(drawing);
+   const rawLabel=(drawing.label||'').trim();
+   const wrap=inner=>drawing._preview?`<g class="drawing-preview" opacity="0.78">${inner}</g>`:`<g data-drawing-id="${esc(drawing.id)}">${inner}</g>`;
+   if(drawing.type==='horizontal'){
+    if(!Number.isFinite(first?.y)||first.y<0||first.y>paneHeight)return '';
+    const py=placeY(first.y-5,16,compactPlot?15:17);
+    const tag=`${rawLabel||'Level'} · ${displayPrice(drawing.points[0].price,this.instrument.quote)}`;
+    return wrap(`<line x1="0" y1="${first.y.toFixed(1)}" x2="${plotWidth}" y2="${first.y.toFixed(1)}" stroke="${colors.gold}" stroke-width="1.4" stroke-dasharray="5 4"/>`+pill(tag,10,py,colors.gold,'start'));
+   }
+   if(drawing.type==='vertical'){
+    if(!Number.isFinite(first?.x)||first.x<0||first.x>plotWidth)return '';
+    const dt=new Date(drawing.points[0].time*1000).toISOString().slice(5,16).replace('T',' ')+' UTC';
+    const tag=rawLabel&&rawLabel!=='Event'?`${rawLabel} · ${dt}`:dt;
+    return wrap(`<line x1="${first.x.toFixed(1)}" y1="0" x2="${first.x.toFixed(1)}" y2="${paneHeight}" stroke="${colors.cyan}" stroke-width="1.3" stroke-dasharray="5 4"/>`+pill(tag,first.x,placeY(18,first.x,16),colors.cyan,'middle'));
+   }
+   if(drawing.type==='label'){
+    if(!Number.isFinite(first?.x)||!Number.isFinite(first?.y)||first.x<-20||first.x>plotWidth+20||first.y<0||first.y>paneHeight)return '';
+    const py=placeY(first.y-10,first.x+8,compactPlot?16:18);
+    const tag=`${rawLabel||'Note'} · ${displayPrice(drawing.points[0].price,this.instrument.quote)}`;
+    return wrap(`<circle cx="${first.x.toFixed(1)}" cy="${first.y.toFixed(1)}" r="4" fill="${colors.accent}" stroke="${colors.panel}" stroke-width="1.2"/>`+pill(tag,first.x+8,py,colors.accent,'start'));
+   }
+   if(!second||![first?.x,first?.y,second.x,second.y].every(Number.isFinite))return '';
    const [from,to]=drawing.points;
-   return [0,.236,.382,.5,.618,.786,1].map(ratio=>{
+   const chgPct=from.price>0?((to.price/from.price-1)*100):0;
+   const chgSign=chgPct>=0?'+':'';
+   if(drawing.type==='trend'){
+    const midX=Math.max(44,Math.min(plotWidth-44,(first.x+second.x)/2));
+    const midY=placeY((first.y+second.y)/2-7,midX,compactPlot?15:17);
+    const tag=`${rawLabel&&rawLabel!=='Trend'?rawLabel+' · ':''}${chgSign}${chgPct.toFixed(2)}%`;
+    return wrap(`<line x1="${first.x.toFixed(1)}" y1="${first.y.toFixed(1)}" x2="${second.x.toFixed(1)}" y2="${second.y.toFixed(1)}" stroke="${colors.accent}" stroke-width="2" ${drawing._preview?'stroke-dasharray="6 4"':''}/><circle cx="${first.x.toFixed(1)}" cy="${first.y.toFixed(1)}" r="3.5" fill="${colors.accent}"/><circle cx="${second.x.toFixed(1)}" cy="${second.y.toFixed(1)}" r="3.5" fill="${colors.accent}"/>`+pill(tag,midX,midY,colors.accent,'middle'));
+   }
+   if(drawing.type==='ray'){
+    const dx=second.x-first.x,dy=second.y-first.y;
+    let ex=second.x,ey=second.y;
+    if(Math.abs(dx)>0.5){
+     const edgeX=dx>0?plotWidth:0;
+     const t=(edgeX-first.x)/dx;
+     if(t>1){ex=edgeX;ey=first.y+dy*t;}
+    }else if(Math.abs(dy)>0.5){
+     ey=dy>0?paneHeight:0;
+    }
+    const midX=Math.max(44,Math.min(plotWidth-44,(first.x+second.x)/2));
+    const midY=placeY((first.y+second.y)/2-7,midX,compactPlot?15:17);
+    const tag=`${rawLabel&&rawLabel!=='Ray'?rawLabel+' · ':''}Ray ${chgSign}${chgPct.toFixed(2)}%`;
+    return wrap(`<line x1="${first.x.toFixed(1)}" y1="${first.y.toFixed(1)}" x2="${second.x.toFixed(1)}" y2="${second.y.toFixed(1)}" stroke="${colors.cyan}" stroke-width="2"/><line x1="${second.x.toFixed(1)}" y1="${second.y.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${colors.cyan}" stroke-width="1.5" stroke-dasharray="6 4" opacity="0.85"/><circle cx="${first.x.toFixed(1)}" cy="${first.y.toFixed(1)}" r="3.5" fill="${colors.cyan}"/><circle cx="${second.x.toFixed(1)}" cy="${second.y.toFixed(1)}" r="3.5" fill="${colors.cyan}"/>`+pill(tag,midX,midY,colors.cyan,'middle'));
+   }
+   if(drawing.type==='rect'){
+    const lx=Math.min(first.x,second.x),rx=Math.max(first.x,second.x),ty=Math.min(first.y,second.y),by=Math.max(first.y,second.y);
+    const w=Math.max(4,rx-lx),h=Math.max(4,by-ty);
+    const hi=Math.max(from.price,to.price),lo=Math.min(from.price,to.price);
+    const spanPct=lo>0?((hi/lo-1)*100):0;
+    const tag=`${rawLabel||'Zone'} · ${spanPct.toFixed(2)}%`;
+    const ly=placeY(ty-5,lx+6,compactPlot?15:17);
+    return wrap(`<rect x="${lx.toFixed(1)}" y="${ty.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="${colors.gold}" fill-opacity="0.14" stroke="${colors.gold}" stroke-width="1.4" ${drawing._preview?'stroke-dasharray="5 4"':''}/><circle cx="${first.x.toFixed(1)}" cy="${first.y.toFixed(1)}" r="3" fill="${colors.gold}"/><circle cx="${second.x.toFixed(1)}" cy="${second.y.toFixed(1)}" r="3" fill="${colors.gold}"/>`+pill(tag,Math.max(6,lx+4),ly,colors.gold,'start'));
+   }
+   if(drawing.type==='measure'){
+    const lx=Math.min(first.x,second.x),rx=Math.max(first.x,second.x),ty=Math.min(first.y,second.y),by=Math.max(first.y,second.y);
+    const w=Math.max(4,rx-lx),h=Math.max(4,by-ty);
+    const up=to.price>=from.price;
+    const col=up?colors.up:colors.down;
+    const barCount=Math.max(1,Math.round(Math.abs(to.time-from.time)/step));
+    const diffStr=displayPrice(Math.abs(to.price-from.price),this.instrument.quote);
+    const tag=`${up?'+':'-'}${diffStr} (${chgSign}${chgPct.toFixed(2)}%) · ${barCount} ${barCount===1?'bar':'bars'}`;
+    const cx=Math.max(60,Math.min(plotWidth-60,(lx+rx)/2));
+    const cy=placeY((ty+by)/2+4,cx,compactPlot?16:18);
+    return wrap(`<rect x="${lx.toFixed(1)}" y="${ty.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="${col}" fill-opacity="0.14" stroke="${col}" stroke-width="1.3" stroke-dasharray="4 3"/><line x1="${first.x.toFixed(1)}" y1="${first.y.toFixed(1)}" x2="${second.x.toFixed(1)}" y2="${second.y.toFixed(1)}" stroke="${col}" stroke-width="1.4" stroke-dasharray="3 3"/><circle cx="${first.x.toFixed(1)}" cy="${first.y.toFixed(1)}" r="3.2" fill="${col}"/><circle cx="${second.x.toFixed(1)}" cy="${second.y.toFixed(1)}" r="3.2" fill="${col}"/>`+pill(tag,cx,cy,col,'middle'));
+   }
+   // Fibonacci retracement with golden pocket shading + collision-free pills!
+   const left=Math.max(0,Math.min(first.x,second.x)),rawRight=Math.max(first.x,second.x);
+   const right=Math.min(plotWidth,Math.max(rawRight,left+Math.min(110,plotWidth*0.24)));
+   const fibHeight=Math.abs(second.y-first.y);
+   const ratios=fibHeight<62?[0,.5,.618,1]:[0,.236,.382,.5,.618,.786,1];
+   const gp1=first.y+(second.y-first.y)*0.5,gp2=first.y+(second.y-first.y)*0.618;
+   const gpTop=Math.min(gp1,gp2),gpH=Math.abs(gp2-gp1);
+   const pocket=gpH>=2?`<rect x="${left.toFixed(1)}" y="${gpTop.toFixed(1)}" width="${Math.max(1,right-left).toFixed(1)}" height="${gpH.toFixed(1)}" fill="${colors.violet}" fill-opacity="0.14"/>`:'';
+   const leg=`<line x1="${first.x.toFixed(1)}" y1="${first.y.toFixed(1)}" x2="${second.x.toFixed(1)}" y2="${second.y.toFixed(1)}" stroke="${colors.violet}" stroke-opacity="0.55" stroke-width="1.1" stroke-dasharray="3 3"/>`;
+   const align=right>plotWidth-118?'end':'start';
+   const anchorX=align==='end'?right-4:right+6;
+   const lines=ratios.map(ratio=>{
     const y=first.y+(second.y-first.y)*ratio,value=from.price+(to.price-from.price)*ratio;
-    return `<line x1="${left}" y1="${y}" x2="${right}" y2="${y}" stroke="${colors.violet}" opacity=".7"/><text x="${labelX(right+5)}" y="${y-4}" fill="${colors.violet}">${ratio} · ${esc(displayPrice(value,this.instrument.quote))}</text>`;
+    if(y<-4||y>paneHeight+4)return '';
+    const isGolden=ratio===0.5||ratio===0.618;
+    const lbl=`${Math.round(ratio*1000)/10}% · ${displayPrice(value,this.instrument.quote)}`;
+    const py=placeY(y+3.5,anchorX,compactPlot?13.5:15.5);
+    return `<line x1="${left.toFixed(1)}" y1="${y.toFixed(1)}" x2="${right.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${colors.violet}" stroke-opacity="${isGolden?0.92:0.65}" stroke-width="${isGolden?1.5:1}"/>`+pill(lbl,anchorX,py,colors.violet,align);
    }).join('');
+   return wrap(pocket+leg+lines+`<circle cx="${first.x.toFixed(1)}" cy="${first.y.toFixed(1)}" r="3.2" fill="${colors.violet}"/><circle cx="${second.x.toFixed(1)}" cy="${second.y.toFixed(1)}" r="3.2" fill="${colors.violet}"/>`);
   };
   const orderedAuto=[...automatic].sort((a,b)=>{
    const ya=this.series.priceToCoordinate(a.points[0]?.price);
@@ -768,7 +1103,7 @@ export class TerminalChart {
    return (Number.isFinite(ya)?ya:Infinity)-(Number.isFinite(yb)?yb:Infinity);
   });
   this.svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
-  this.svg.innerHTML=[...orderedAuto.map(autoLine),...manual.map(manualLine)].join('');
+  this.svg.innerHTML=[...orderedAuto.map(autoLine),...manual.map(manualLine),...preview.map(manualLine)].join('');
   this.svg.style.clipPath=`inset(0 ${Math.max(0,width-plotWidth)}px ${Math.max(0,height-paneHeight)}px 0)`;
  }
  exportCSV(){
@@ -781,6 +1116,6 @@ export class TerminalChart {
   if(!this.chart||!this.svg||this.exporting)return;this.exporting=true;const instrument={...this.instrument},interval=this.interval;
   try{const blob=await capturePNG({chart:this.chart,overlay:new XMLSerializer().serializeToString(this.svg),watermark:`CRYPTOZ · ${instrument.venue.toUpperCase()} ${instrument.symbol} ${interval} · exported ${new Date().toISOString()}`,color:palette().accent});downloadBlob(`cryptoz-${instrument.venue}-${instrument.symbol}-${interval}.png`,blob);}catch(error){toast('Snapshot export failed: '+error.message);}finally{this.exporting=false;}
  }
- stopNetwork(){if(this.rangeFrame){cancelAnimationFrame(this.rangeFrame);this.rangeFrame=0;}this.lastRangeGesture=null;this.networkController?.abort();this.historyPage=null;this.pollToken=null;clearInterval(this.pollTimer);clearInterval(this.healthTimer);clearTimeout(this.reconnectTimer);clearTimeout(this.liveSummaryTimer);this.liveSummaryTimer=null;this.closeSocket();this.polling=false;}
+ stopNetwork(){if(this.rangeFrame){cancelAnimationFrame(this.rangeFrame);this.rangeFrame=0;}if(this.previewFrame){cancelAnimationFrame(this.previewFrame);this.previewFrame=0;}this.lastRangeGesture=null;this.networkController?.abort();this.historyPage=null;this.pollToken=null;clearInterval(this.pollTimer);clearInterval(this.healthTimer);clearTimeout(this.reconnectTimer);clearTimeout(this.liveSummaryTimer);this.liveSummaryTimer=null;this.closeSocket();this.polling=false;}
  dispose(){this.disposed=true;this.generation++;this.stopNetwork();this.gestureController?.abort();this.observer?.disconnect();this.chart?.remove();}
 }

@@ -37,9 +37,9 @@ function detectRsiDivergence(sample, rsiValues) {
   return null;
 }
 
-function buildLivePov(result, sample, duration, instrument, { liveBar, liveQuote, orderBook, sentiment, nowSeconds }) {
+function buildLivePov(result, sample, duration, instrument, { liveBar, liveQuote, orderBook, tradeFlow, sentiment, nowSeconds }) {
   const compiled = compileClosedState(sample, duration);
-  const live = evaluateLiveReading(compiled, { liveBar, liveQuote, orderBook, sentiment, nowSeconds });
+  const live = evaluateLiveReading(compiled, { liveBar, liveQuote, orderBook, tradeFlow, sentiment, nowSeconds });
   if (!live) return null;
 
   const m = live.metrics;
@@ -112,21 +112,21 @@ function buildLivePov(result, sample, duration, instrument, { liveBar, liveQuote
     }
   }
 
-  // 4. Live RSI momentum & divergence
+  // 4. Live RSI momentum & divergence (aligned strictly with 30 / 70 oversold & overbought bounds!)
   const divergence = compiled.divergence;
   if (divergence) {
     score += divergence.kind === 'bullish' ? 1 : -1;
     factors.push({ label: 'RSI momentum', state: `${divergence.label} (RSI ${rsiRound})`, tone: divergence.kind === 'bullish' ? 'up' : 'down' });
-  } else if (m.rsi >= 55 && m.rsi < 75) {
+  } else if (m.rsi >= 55 && m.rsi < 70) {
     score += 1;
     factors.push({ label: 'RSI momentum', state: `Constructive (${rsiRound}${Math.abs(m.rsiDelta) >= 1 ? (m.rsiDelta > 0 ? ' ↑' : ' ↓') : ''})`, tone: 'up' });
-  } else if (m.rsi <= 45 && m.rsi > 25) {
+  } else if (m.rsi <= 45 && m.rsi > 30) {
     score -= 1;
-    factors.push({ label: 'RSI momentum', state: `Heavy (${rsiRound}${Math.abs(m.rsiDelta) >= 1 ? (m.rsiDelta > 0 ? ' ↑' : ' ↓') : ''})`, tone: 'down' });
+    factors.push({ label: 'RSI momentum', state: `Soft / bearish (${rsiRound}${Math.abs(m.rsiDelta) >= 1 ? (m.rsiDelta > 0 ? ' ↑' : ' ↓') : ''})`, tone: 'down' });
   } else {
     factors.push({
       label: 'RSI momentum',
-      state: m.rsi >= 75 ? `Overbought (${rsiRound})` : m.rsi <= 25 ? `Oversold (${rsiRound}${m.rsiDelta >= 1 ? ' ↑' : ''})` : `Balanced (${rsiRound})`,
+      state: m.rsi >= 70 ? `Overbought (${rsiRound}${m.rsiDelta <= -0.8 ? ' ↓' : ''})` : m.rsi <= 30 ? `Oversold (${rsiRound}${m.rsiDelta >= 0.8 ? ' ↑' : ''})` : `Balanced (${rsiRound})`,
       tone: 'neutral',
     });
   }
@@ -155,18 +155,32 @@ function buildLivePov(result, sample, duration, instrument, { liveBar, liveQuote
     tone: vwapTone,
   });
 
-  // 7. Live Order Book L2 Imbalance (when streaming)
+  // 7. Live Order Book L2 Imbalance (passive resting limit depth)
   const inf = live.inflection;
   if (inf?.bookInfo) {
     const { imbalance, bidSharePct, askSharePct } = inf.bookInfo;
     if (imbalance >= 0.16) {
       score += 1;
-      factors.push({ label: 'Order book (L2)', state: `Bid-heavy (${bidSharePct}% bids supporting)`, tone: 'up' });
+      factors.push({ label: 'Order book (L2)', state: `Bid-heavy (${bidSharePct}% resting bids)`, tone: 'up' });
     } else if (imbalance <= -0.16) {
       score -= 1;
-      factors.push({ label: 'Order book (L2)', state: `Ask-heavy (${askSharePct}% overhead supply)`, tone: 'down' });
+      factors.push({ label: 'Order book (L2)', state: `Ask-heavy (${askSharePct}% resting asks)`, tone: 'down' });
     } else {
       factors.push({ label: 'Order book (L2)', state: `Balanced L2 (${bidSharePct}% / ${askSharePct}%)`, tone: 'neutral' });
+    }
+  }
+
+  // 8. Live Executed Taker Flow (actual market buys vs sells right now)
+  if (inf?.tapeInfo) {
+    const { deltaRatio, buySharePct, sellSharePct } = inf.tapeInfo;
+    if (deltaRatio >= 0.12) {
+      score += 1;
+      factors.push({ label: 'Executed tape', state: `Active buying (${buySharePct}% buys)`, tone: 'up' });
+    } else if (deltaRatio <= -0.12) {
+      score -= 1;
+      factors.push({ label: 'Executed tape', state: `Active selling (${sellSharePct}% sells)`, tone: 'down' });
+    } else {
+      factors.push({ label: 'Executed tape', state: `Balanced flow (${buySharePct}%B / ${sellSharePct}%S)`, tone: 'neutral' });
     }
   }
 
@@ -225,17 +239,28 @@ function buildLivePov(result, sample, duration, instrument, { liveBar, liveQuote
     ? ` Intraday pressure shifted ${shift > 0 ? '+' : ''}${shift} pts vs close (${live.tape.label.toLowerCase()}, ${signedPct(live.barChangePct)} on current bar).`
     : ` Current bar is ${signedPct(live.barChangePct)} (${live.elapsedPct}% elapsed, closes in ${live.countdown}).`;
 
+  const vwapDistinctUp = Number.isFinite(m.vwap20) && m.vwap20 > spot * 1.004
+    && lv.upsideLabel !== '20-bar VWAP' && lv.upsideTargetLabel !== '20-bar VWAP'
+    && Math.abs(m.vwap20 - lv.upsideTrigger) / Math.max(spot, 1e-9) > 0.006
+    && Math.abs(m.vwap20 - lv.upsideTarget) / Math.max(spot, 1e-9) > 0.006;
+  const vwapDistinctDn = Number.isFinite(m.vwap20) && m.vwap20 < spot * 0.996
+    && lv.downsideLabel !== '20-bar VWAP' && lv.downsideTargetLabel !== '20-bar VWAP'
+    && Math.abs(m.vwap20 - lv.downsideTrigger) / Math.max(spot, 1e-9) > 0.006
+    && Math.abs(m.vwap20 - lv.downsideTarget) / Math.max(spot, 1e-9) > 0.006;
+  const upTargetText = lv.upsideTargetLabel && !lv.upsideTargetLabel.includes('ATR') ? `${upTgtStr} (${lv.upsideTargetLabel})` : upTgtStr;
+  const dnTargetText = lv.downsideTargetLabel && !lv.downsideTargetLabel.includes('ATR') ? `${dnTgtStr} (${lv.downsideTargetLabel})` : dnTgtStr;
+
   let directionSummary;
   if (inf?.kind === 'rebound-risk') {
-    directionSummary = `Lagging trend metrics remain soft from the prior drop, but leading signals show rising upside reversal pressure (${inf.upLeanPct}% upside vs ${inf.downLeanPct}% downside balance).${breachClause} Reclaiming ${lv.upsideLabel} (${upTrigStr}, ${signedPct(lv.upsideDistPct)}) favors a rebound toward ${upTgtStr} and 20-bar VWAP (${vwapStr}); only a confirmed break beneath ${lv.downsideLabel} (${dnTrigStr}, ${signedPct(lv.downsideDistPct)}) validates continuation to ${dnTgtStr}.${shiftClause}`;
+    directionSummary = `Lagging trend metrics remain soft from the prior drop, but leading signals show rising upside reversal pressure (${inf.upLeanPct}% upside vs ${inf.downLeanPct}% downside balance).${breachClause} Reclaiming ${lv.upsideLabel} (${upTrigStr}, ${signedPct(lv.upsideDistPct)}) favors a rebound toward ${upTargetText}${vwapDistinctUp ? ` with 20-bar VWAP (${vwapStr}) as equilibrium` : ''}; only a confirmed break beneath ${lv.downsideLabel} (${dnTrigStr}, ${signedPct(lv.downsideDistPct)}) validates continuation toward ${dnTargetText}.${shiftClause}`;
   } else if (inf?.kind === 'pullback-risk') {
-    directionSummary = `Lagging trend remains positive, but stretched momentum and supply signals raise pullback risk (${inf.upLeanPct}% upside vs ${inf.downLeanPct}% downside balance).${breachClause} Holding above ${lv.downsideLabel} (${dnTrigStr}) keeps ${upTgtStr} in play, while losing ${dnTrigStr} invites mean reversion toward 20-bar VWAP (${vwapStr}) and ${dnTgtStr}.${shiftClause}`;
+    directionSummary = `Lagging trend remains positive, but stretched momentum and supply signals raise pullback risk (${inf.upLeanPct}% upside vs ${inf.downLeanPct}% downside balance).${breachClause} Holding above ${lv.downsideLabel} (${dnTrigStr}) keeps ${upTargetText} in play, while losing ${dnTrigStr} invites mean reversion toward ${vwapDistinctDn ? `20-bar VWAP (${vwapStr}) and ` : ''}${dnTargetText}.${shiftClause}`;
   } else if (inf?.kind === 'squeeze' && !lv.activeBreach) {
-    directionSummary = `Tight volatility compression (BBW ${m.bbw.toFixed(2)}%) keeps directional forces near equilibrium (${inf.upLeanPct}% upside vs ${inf.downLeanPct}% downside) at ${live.range.posPct}% of the 20-bar range. Wait for a confirmed break above ${lv.upsideLabel} (${upTrigStr}) targeting ${upTgtStr}, or below ${lv.downsideLabel} (${dnTrigStr}) targeting ${dnTgtStr}.${shiftClause}`;
+    directionSummary = `Tight volatility compression (BBW ${m.bbw.toFixed(2)}%) keeps directional forces near equilibrium (${inf.upLeanPct}% upside vs ${inf.downLeanPct}% downside) at ${live.range.posPct}% of the 20-bar range. Wait for a confirmed break above ${lv.upsideLabel} (${upTrigStr}) targeting ${upTargetText}, or below ${lv.downsideLabel} (${dnTrigStr}) targeting ${dnTargetText}.${shiftClause}`;
   } else if (biasTone === 'up') {
-    directionSummary = `Trend and leading flows align higher (${score > 0 ? '+' : ''}${score}/${factors.length}, ${inf.upLeanPct}% upside balance) at ${live.range.posPct}% of the 20-bar range.${breachClause} Clearing ${lv.upsideLabel} (${upTrigStr}, ${signedPct(lv.upsideDistPct)}) opens ${upTgtStr}, while losing ${lv.downsideLabel} (${dnTrigStr}, ${signedPct(lv.downsideDistPct)}) weakens the structure.${shiftClause}`;
+    directionSummary = `Trend and leading flows align higher (${score > 0 ? '+' : ''}${score}/${factors.length}, ${inf.upLeanPct}% upside balance) at ${live.range.posPct}% of the 20-bar range.${breachClause} Clearing ${lv.upsideLabel} (${upTrigStr}, ${signedPct(lv.upsideDistPct)}) opens ${upTargetText}, while losing ${lv.downsideLabel} (${dnTrigStr}, ${signedPct(lv.downsideDistPct)}) weakens the structure.${shiftClause}`;
   } else if (biasTone === 'down') {
-    directionSummary = `Trend and leading flows align lower without major reversal divergence (${score > 0 ? '+' : ''}${score}/${factors.length}, ${inf.downLeanPct}% downside balance) at ${live.range.posPct}% of the 20-bar range.${breachClause} A confirmed break beneath ${lv.downsideLabel} (${dnTrigStr}, ${signedPct(lv.downsideDistPct)}) exposes ${dnTgtStr}, while reclaiming ${lv.upsideLabel} (${upTrigStr}, ${signedPct(lv.upsideDistPct)}) relieves selling pressure.${shiftClause}`;
+    directionSummary = `Trend and leading flows align lower without major reversal divergence (${score > 0 ? '+' : ''}${score}/${factors.length}, ${inf.downLeanPct}% downside balance) at ${live.range.posPct}% of the 20-bar range.${breachClause} A confirmed break beneath ${lv.downsideLabel} (${dnTrigStr}, ${signedPct(lv.downsideDistPct)}) exposes ${dnTargetText}, while reclaiming ${lv.upsideLabel} (${upTrigStr}, ${signedPct(lv.upsideDistPct)}) relieves selling pressure.${shiftClause}`;
   } else {
     directionSummary = `Live technical forces are two-sided (${inf.upLeanPct}% upside vs ${inf.downLeanPct}% downside balance) with spot at ${live.range.posPct}% of the 20-bar range.${breachClause} Watch ${lv.upsideLabel} (${upTrigStr}) above and ${lv.downsideLabel} (${dnTrigStr}) below around 20-bar VWAP (${vwapStr}).${shiftClause}`;
   }
@@ -316,28 +341,40 @@ function buildLivePov(result, sample, duration, instrument, { liveBar, liveQuote
       upsideLabel: lv.upsideLabel,
       upsideDistPct: lv.upsideDistPct,
       upsideTarget: lv.upsideTarget,
+      upsideTargetLabel: lv.upsideTargetLabel,
+      upRR: lv.upRR,
       downsideTrigger: lv.downsideTrigger,
       downsideLabel: lv.downsideLabel,
       downsideDistPct: lv.downsideDistPct,
       downsideTarget: lv.downsideTarget,
+      downsideTargetLabel: lv.downsideTargetLabel,
+      dnRR: lv.dnRR,
       activeBreach: lv.activeBreach,
       invalidationLevel,
+      validity: {
+        closedBars: sample.length,
+        elapsedPct: live.elapsedPct,
+        hasBook: Boolean(inf?.bookInfo),
+        hasTape: Boolean(inf?.tapeInfo?.ready),
+        tapeCount: inf?.tapeInfo?.tradeCount ?? 0,
+        bookContradictsTape: Boolean(inf?.bookContradictsTape),
+      },
     },
     observations: [
       { label: 'Price trend', text: trendText, detail: `EMA 9 ${livePriceText(m.ema9, quote)} · SMA 20 ${livePriceText(m.sma20, quote)} · SMA 50 ${livePriceText(m.sma50, quote)}${Number.isFinite(m.adx) ? ` · ADX ${Math.round(m.adx)}` : ''}` },
       { label: 'Momentum & stretch', text: divergence ? `${momentum} ${divergence.detail}` : momentum, detail: `Live RSI 14 ${rsiRound} / 100${rsiDeltaStr} · VWAP 20 ${vwapStr} (${signedPct(m.vwapDevPct)}) · ${m.bbZ >= 0 ? '+' : ''}${m.bbZ.toFixed(1)}σ` },
       { label: 'Volatility & move', text: volState, detail: `Live ATR 14 ${livePriceText(m.atr, quote)}${m.bbw !== null ? ` · BB Width ${m.bbw.toFixed(2)}%` : ''}` },
-      { label: 'Volume & order flow', text: volumeNote, detail: inf?.bookInfo ? `Time-normalized pace + 10-bar OBV · Live L2 book ${inf.bookInfo.bidSharePct}% bids / ${inf.bookInfo.askSharePct}% asks.` : 'Time-normalized pace across forming candle + 10-bar OBV flow.' },
+      { label: 'Volume & order flow', text: volumeNote, detail: [inf?.tapeInfo ? `Executed tape ${inf.tapeInfo.buySharePct}% buy / ${inf.tapeInfo.sellSharePct}% sell (${inf.tapeInfo.tradeCount} prints)` : null, inf?.bookInfo ? `Resting L2 ${inf.bookInfo.bidSharePct}% bids / ${inf.bookInfo.askSharePct}% asks` : null].filter(Boolean).join(' · ') || 'Time-normalized pace across forming candle + 10-bar OBV flow.' },
     ],
     scenarios: [
-      { label: `Upside path (${lv.upsideLabel})`, text: `Sustained trade and candle close above ${upTrigStr} (${signedPct(lv.upsideDistPct)} from live spot) targets ${upTgtStr} (+1.5× ATR measured move).` },
+      { label: `Upside path (${lv.upsideLabel})`, text: `Sustained trade and candle close above ${upTrigStr} (${signedPct(lv.upsideDistPct)} from live spot) targets ${upTargetText} (${lv.upsideTargetLabel}).` },
       { label: 'Mean-reversion & range pivot', text: `Between ${dnTrigStr} (${lv.downsideLabel}) and ${upTrigStr} (${lv.upsideLabel}), 20-bar VWAP (${vwapStr}) acts as the equilibrium magnet.` },
-      { label: `Downside path (${lv.downsideLabel})`, text: `A confirmed close beneath ${dnTrigStr} (${signedPct(lv.downsideDistPct)} from live spot) opens downside risk toward ${dnTgtStr} (−1.5× ATR measured move).` },
+      { label: `Downside path (${lv.downsideLabel})`, text: `A confirmed close beneath ${dnTrigStr} (${signedPct(lv.downsideDistPct)} from live spot) opens downside risk toward ${dnTargetText} (${lv.downsideTargetLabel}).` },
     ],
   };
 }
 
-export function buildStudyPov({ bars, instrument, interval, nowSeconds = Date.now() / 1000, candleMeta, confirmedThrough, liveBar = null, liveQuote = null, orderBook = null, sentiment = null, includeLive = false } = {}) {
+export function buildStudyPov({ bars, instrument, interval, nowSeconds = Date.now() / 1000, candleMeta, confirmedThrough, liveBar = null, liveQuote = null, orderBook = null, tradeFlow = null, sentiment = null, includeLive = false } = {}) {
   const duration = Object.hasOwn(INTERVALS, interval) ? INTERVALS[interval] : 0;
   const result = {
     ready: false,
@@ -382,7 +419,7 @@ export function buildStudyPov({ bars, instrument, interval, nowSeconds = Date.no
 
   // Real-time incremental path when live streaming data is provided
   if (includeLive && (liveBar || (Number.isFinite(liveQuote?.price) && liveQuote.price > 0))) {
-    const livePov = buildLivePov(result, sample, duration, instrument, { liveBar, liveQuote, orderBook, sentiment, nowSeconds });
+    const livePov = buildLivePov(result, sample, duration, instrument, { liveBar, liveQuote, orderBook, tradeFlow, sentiment, nowSeconds });
     if (livePov) return livePov;
   }
 
@@ -470,12 +507,12 @@ export function buildStudyPov({ bars, instrument, interval, nowSeconds = Date.no
   if (divergence) {
     score += divergence.kind === 'bullish' ? 1 : -1;
     factors.push({ label: 'RSI momentum', state: divergence.label, tone: divergence.kind === 'bullish' ? 'up' : 'down' });
-  } else if (strength >= 55 && strength < 75) {
+  } else if (strength >= 55 && strength < 70) {
     score += 1; factors.push({ label: 'RSI momentum', state: `Constructive (${Math.round(strength)})`, tone: 'up' });
-  } else if (strength <= 45 && strength > 25) {
-    score -= 1; factors.push({ label: 'RSI momentum', state: `Heavy (${Math.round(strength)})`, tone: 'down' });
+  } else if (strength <= 45 && strength > 30) {
+    score -= 1; factors.push({ label: 'RSI momentum', state: `Soft / bearish (${Math.round(strength)})`, tone: 'down' });
   } else {
-    factors.push({ label: 'RSI momentum', state: strength >= 75 ? `Overbought (${Math.round(strength)})` : strength <= 25 ? `Oversold (${Math.round(strength)})` : `Balanced (${Math.round(strength)})`, tone: 'neutral' });
+    factors.push({ label: 'RSI momentum', state: strength >= 70 ? `Overbought (${Math.round(strength)})` : strength <= 30 ? `Oversold (${Math.round(strength)})` : `Balanced (${Math.round(strength)})`, tone: 'neutral' });
   }
 
   if (obvFlowRatio !== null) {

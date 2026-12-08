@@ -1,22 +1,45 @@
-import {esc,icon,pct,price,tone} from './ui.js';
+import {esc,icon,num,pct,price,tone} from './ui.js';
 import {displayPrice,moneyMarkup} from './currency.js';
 import {getAnalystResearch} from './analyst-research.js';
+import {renderAnalystChartCard,renderAssetNewsStrip,renderStanceAndSynthesis} from './analyst-desk.js';
 import {summarizeForecasts} from './forecast-ledger.js';
 
-export function analystPanel(asset,marketQuote=null){
+export function analystPanel(asset,marketQuote=null,{candleMetrics=null,candleLoading=false,candleError='',candleQuote='USDT',newsItems=[],viewFilter='all'}={}){
  const analysis=getAnalystResearch(asset);
  const {name,symbol}=analysis.asset;
  const title=name===symbol||!symbol?esc(name):`${esc(name)} <small class="analyst-ticker">${esc(symbol)}</small>`;
  const reviewed=new Date(analysis.asOf+'T00:00:00Z').toLocaleDateString(undefined,{dateStyle:'medium',timeZone:'UTC'});
- const spot=Number.isFinite(marketQuote?.price)&&marketQuote.price>0?marketQuote.price:null;
+ const spot=Number.isFinite(marketQuote?.price)&&marketQuote.price>0?marketQuote.price:(Number.isFinite(candleMetrics?.latestClose)?candleMetrics.latestClose:null);
  const summary=analysis.summary;
+ const turnover=marketQuote?.marketCap>0&&Number.isFinite(marketQuote?.volume)&&marketQuote.volume>0?(marketQuote.volume/marketQuote.marketCap)*100:null;
  const contextStrip=(spot||analysis.views.length)?`<dl class="analyst-context-bar">
-  ${spot?`<div><dt>Live spot</dt><dd>${moneyMarkup(spot,'USD')}${Number.isFinite(marketQuote.change)?` <small class="${tone(marketQuote.change)}">${pct(marketQuote.change)}</small>`:''}</dd></div>`:''}
+  ${spot?`<div><dt>Live spot</dt><dd>${moneyMarkup(spot,'USD')}${Number.isFinite(marketQuote?.change)?` <small class="${tone(marketQuote.change)}">${pct(marketQuote.change)}</small>`:''}</dd></div>`:''}
+  ${Number.isFinite(marketQuote?.change7d)?`<div><dt>7-day change</dt><dd class="${tone(marketQuote.change7d)}">${pct(marketQuote.change7d)}</dd></div>`:''}
   ${Number.isFinite(marketQuote?.marketCap)&&marketQuote.marketCap>0?`<div><dt>Market cap</dt><dd>${moneyMarkup(marketQuote.marketCap,'USD','compact')}</dd></div>`:''}
+  ${Number.isFinite(marketQuote?.volume)&&marketQuote.volume>0?`<div><dt>24h volume</dt><dd>${moneyMarkup(marketQuote.volume,'USD','compact')}${turnover!==null?` <small>(${num(turnover,2)}%)</small>`:''}</dd></div>`:''}
   <div><dt>Verified notes</dt><dd>${summary.totalViews}${summary.publishers.length?` <small>· ${summary.publishers.length} ${summary.publishers.length===1?'firm':'firms'}</small>`:''}</dd></div>
   ${summary.latestPublished?`<div><dt>Latest note</dt><dd><time datetime="${esc(summary.latestPublished)}">${esc(new Date(summary.latestPublished+'T00:00:00Z').toLocaleDateString(undefined,{dateStyle:'medium',timeZone:'UTC'}))}</time></dd></div>`:''}
  </dl>`:'';
  const stanceTone=s=>/Cautious/i.test(s)?'analyst-pill-warn':/Neutral/i.test(s)?'analyst-pill-neutral':'analyst-pill-positive';
+ const targetCount=analysis.views.filter(v=>Number.isFinite(v.targetUsd)&&v.targetUsd>0).length;
+ const datedCount=analysis.views.filter(v=>Boolean(v.periodEnd)).length;
+ const filteredViews=analysis.views.filter(v=>{
+  if(viewFilter==='targets')return Number.isFinite(v.targetUsd)&&v.targetUsd>0;
+  if(viewFilter==='dated')return Boolean(v.periodEnd);
+  if(viewFilter==='frameworks')return !v.periodEnd;
+  return true;
+ });
+ const filterBar=analysis.views.length>1?`<div class="analyst-filter-bar" role="group" aria-label="Filter institutional notes">
+  <button type="button" class="chip ${viewFilter==='all'?'selected':''}" data-action="analyst-filter" data-filter="all" aria-pressed="${viewFilter==='all'}">All notes (${analysis.views.length})</button>
+  ${targetCount?`<button type="button" class="chip ${viewFilter==='targets'?'selected':''}" data-action="analyst-filter" data-filter="targets" aria-pressed="${viewFilter==='targets'}">Valuation scenarios (${targetCount})</button>`:''}
+  ${datedCount?`<button type="button" class="chip ${viewFilter==='dated'?'selected':''}" data-action="analyst-filter" data-filter="dated" aria-pressed="${viewFilter==='dated'}">Dated outlooks (${datedCount})</button>`:''}
+  ${analysis.views.length-datedCount>0?`<button type="button" class="chip ${viewFilter==='frameworks'?'selected':''}" data-action="analyst-filter" data-filter="frameworks" aria-pressed="${viewFilter==='frameworks'}">Frameworks (${analysis.views.length-datedCount})</button>`:''}
+ </div>`:'';
+ const visualsGrid=analysis.views.length?`<div class="analyst-visuals-grid">
+  <div id="analyst-quant-chart">${renderAnalystChartCard(candleMetrics,{symbol,quote:candleQuote,loading:candleLoading,error:candleError})}</div>
+  ${renderStanceAndSynthesis(analysis,spot)}
+ </div>`:(candleMetrics||candleLoading?`<div id="analyst-quant-chart">${renderAnalystChartCard(candleMetrics,{symbol,quote:candleQuote,loading:candleLoading,error:candleError})}</div>`:'');
+ const newsSection=renderAssetNewsStrip(newsItems,analysis.asset);
  return `<header class="analyst-banner panel era-surface">
   <div class="analyst-banner-head">
    <div><h2>${title}</h2><p>${esc(analysis.coverage)}</p></div>
@@ -24,17 +47,18 @@ export function analystPanel(asset,marketQuote=null){
   </div>
   ${contextStrip}
   <p>${esc(analysis.synthesis)}${analysis.views.length?` <span class="source">Sources reviewed <time datetime="${esc(analysis.asOf)}">${esc(reviewed)}</time></span>`:''}</p>
- </header>${analysis.views.length?`<div class="analyst-grid">${analysis.views.map(view=>{
+ </header>${visualsGrid}${newsSection}${filterBar}${filteredViews.length?`<div class="analyst-grid">${filteredViews.map(view=>{
   const impliedGap=spot&&Number.isFinite(view.targetUsd)?((view.targetUsd/spot-1)*100):null;
   const targetLine=Number.isFinite(view.targetUsd)?`<div class="analyst-target-row"><span>Stated scenario level</span><strong>${moneyMarkup(view.targetUsd,'USD')}${impliedGap!==null?` <small class="${tone(impliedGap)}">(${pct(impliedGap)} vs spot)</small>`:''}</strong></div>`:'';
   const points=(view.drivers.length||view.keyRisks.length)?`<dl class="analyst-points">${view.drivers.length?`<div><dt>Key drivers</dt><dd>${view.drivers.map(d=>`<span>${esc(d)}</span>`).join('')}</dd></div>`:''}${view.keyRisks.length?`<div><dt>Risks / conditions</dt><dd>${view.keyRisks.map(r=>`<span>${esc(r)}</span>`).join('')}</dd></div>`:''}</dl>`:'';
+  const statusPill=view.periodEnded?'<span class="analyst-pill analyst-pill-neutral">Horizon ended</span>':view.periodEnd?'<span class="analyst-pill analyst-pill-positive">Active horizon</span>':'<span class="analyst-pill">Framework</span>';
   return `<article class="panel analyst-card era-surface">
    <div class="analyst-meta"><strong>${esc(view.publisher)}</strong><time datetime="${esc(view.published)}">${esc(new Date(view.published+'T00:00:00Z').toLocaleDateString(undefined,{dateStyle:'medium',timeZone:'UTC'}))}</time></div>
-   <div class="analyst-tags"><span class="analyst-pill ${stanceTone(view.stance)}">${esc(view.stance)}</span><span class="analyst-pill">${esc(view.lens)}</span></div>
+   <div class="analyst-tags"><span class="analyst-pill ${stanceTone(view.stance)}">${esc(view.stance)}</span><span class="analyst-pill">${esc(view.lens)}</span>${statusPill}</div>
    <h3><a href="${esc(view.url)}" target="_blank" rel="noopener noreferrer">${esc(view.title)} ${icon('arrow-up-right')}</a></h3>
    ${view.author?`<p class="source">${esc(view.author)}</p>`:''}<p>${esc(view.view)}</p>${targetLine}${points}<div class="analyst-scope"><span>${esc(view.type)}${view.period?' · '+esc(view.period):''}${view.periodEnded?' · Horizon ended':''}</span><small>${esc(view.context)}</small></div>
   </article>`;
- }).join('')}</div>`:''}`;
+ }).join('')}</div>`:(analysis.views.length?'<p class="data-note">No notes match this filter. Choose All notes to see the full research list.</p>':'')}`;
 }
 
 export function chartGuide(pov,setup,mode,studies=[],studyCatalog={}){
@@ -54,6 +78,8 @@ export function chartGuide(pov,setup,mode,studies=[],studyCatalog={}){
   <div class="chart-balance-labels"><span class="positive">Upside pressure ${inf.upLeanPct}%</span><span class="chart-balance-pivot">VWAP magnet ${moneyMarkup(inf.meanReversionTarget,quote)}</span><span class="negative">Downside ${inf.downLeanPct}%</span></div>
   <div class="chart-balance-bar"><span class="bal-up" style="width:${inf.upLeanPct}%"></span><span class="bal-down" style="width:${inf.downLeanPct}%"></span></div>
  </div>`:'';
+ const val=out?.validity;
+ const validityLine=val?`<p class="chart-validity-foot"><strong>Data basis &amp; assumptions:</strong> Observed ${val.closedBars} closed candles + live forming bar (${val.elapsedPct}% elapsed)${val.hasTape?` + ${val.tapeCount} executed trades`:''}${val.hasBook?' + L2 depth':''}.${val.bookContradictsTape?' Resting L2 walls currently diverge from executed market trades — executed tape carries higher weight.':''} Trigger levels &amp; targets are conditional technical references, not price guarantees.</p>`:'';
  const outlookCard=pov.ready&&out?`<section class="chart-outlook" aria-label="Technical bias and price path">
   <div class="chart-outlook-head">
    <strong class="${out.biasTone==='up'?'positive':out.biasTone==='down'?'negative':''}">${esc(out.bias)}</strong>
@@ -64,10 +90,11 @@ export function chartGuide(pov,setup,mode,studies=[],studyCatalog={}){
   ${breachLine}
   ${balanceStrip}
   <dl class="chart-path-grid">
-   <div><dt>Upside trigger${out.upsideLabel?' ('+esc(out.upsideLabel)+')':''} → target${Number.isFinite(out.upsideDistPct)?' <small class="path-dist">'+pct(out.upsideDistPct)+'</small>':''}</dt><dd class="positive">${moneyMarkup(out.upsideTrigger,quote)} → ${moneyMarkup(out.upsideTarget,quote)}</dd></div>
-   <div><dt>Downside break${out.downsideLabel?' ('+esc(out.downsideLabel)+')':''} → risk${Number.isFinite(out.downsideDistPct)?' <small class="path-dist">'+pct(out.downsideDistPct)+'</small>':''}</dt><dd class="negative">${moneyMarkup(out.downsideTrigger,quote)} → ${moneyMarkup(out.downsideTarget,quote)}</dd></div>
+   <div><dt>Upside trigger${out.upsideLabel?' ('+esc(out.upsideLabel)+')':''} → target${Number.isFinite(out.upsideDistPct)?' <small class="path-dist">'+pct(out.upsideDistPct)+'</small>':''}</dt><dd class="positive">${moneyMarkup(out.upsideTrigger,quote)} → ${moneyMarkup(out.upsideTarget,quote)}${out.upsideTargetLabel?` <small class="path-basis">(${esc(out.upsideTargetLabel)})</small>`:''}</dd></div>
+   <div><dt>Downside break${out.downsideLabel?' ('+esc(out.downsideLabel)+')':''} → risk${Number.isFinite(out.downsideDistPct)?' <small class="path-dist">'+pct(out.downsideDistPct)+'</small>':''}</dt><dd class="negative">${moneyMarkup(out.downsideTrigger,quote)} → ${moneyMarkup(out.downsideTarget,quote)}${out.downsideTargetLabel?` <small class="path-basis">(${esc(out.downsideTargetLabel)})</small>`:''}</dd></div>
   </dl>
   <ul class="chart-factor-pills">${out.factors.map(f=>`<li class="factor-${f.tone}"><span>${esc(f.label)}</span><strong><i class="factor-dot" aria-hidden="true"></i>${esc(f.state)}</strong></li>`).join('')}</ul>
+  ${validityLine}
  </section>`:'';
  const closedIso=pov.ready?new Date(pov.closedAt*1000).toISOString():'';
  const updatedIso=live?new Date(live.updatedAt*1000).toISOString():closedIso;
