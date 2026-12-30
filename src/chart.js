@@ -584,6 +584,10 @@ export class TerminalChart {
   this.closeSocket();
   this.wsEndpointIdx=(this.wsEndpointIdx??0)+1;
   this.lastStream=0;
+  this.lastBookAt=0;
+  this.lastTradeAt=0;
+  this.onTrade?.(null);
+  this.onBook?.(null);
   this.status('polling');
   if(socket&&this.bars.length)this.poll(generation);
   clearTimeout(this.reconnectTimer);

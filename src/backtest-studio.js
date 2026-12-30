@@ -212,7 +212,7 @@ export function mountBacktestStudio({ root, instrument, getInstruments, storage,
     </div>
 
     <details class="guide-disclosure bt-risk-box" open>
-     <summary>Execution, Position Sizing, Risk Controls &amp; Walk-Forward Split</summary>
+     <summary>Execution, Position Sizing, Risk Controls &amp; Validation Split</summary>
      <div class="bt-risk-grid">
       <label>Direction
        <select id="bt-direction"><option value="long">Long only (Buy → Sell)</option><option value="both">Long &amp; Short (Two-way)</option><option value="short">Short only (Sell → Cover)</option></select>
@@ -258,7 +258,7 @@ export function mountBacktestStudio({ root, instrument, getInstruments, storage,
        <input id="bt-cooldown" type="number" min="0" max="500" step="1">
        <small class="bt-hint">Wait N bars after exit before re-entering.</small>
       </label>
-      <label>Walk-forward IS split (%)
+      <label>Training split (%)
        <input id="bt-split" type="number" min="0" max="90" step="5">
        <small class="bt-hint">70% tests the last 30% as unseen out-of-sample data.</small>
       </label>
@@ -274,7 +274,7 @@ export function mountBacktestStudio({ root, instrument, getInstruments, storage,
 
    <section class="panel bt-results-panel" id="bt-results-shell">
     <div class="panel-top">
-     <div><h2>Performance &amp; analytics</h2><span class="source" id="bt-result-subtitle">Run a backtest to inspect equity, drawdown, trade markers, walk-forward check and parameter sweep</span></div>
+     <div><h2>Performance &amp; analytics</h2><span class="source" id="bt-result-subtitle">Run a backtest to inspect equity, drawdown, trade markers, holdout check and walk-forward sweep</span></div>
      <div class="bt-result-tabs" role="tablist">
       <button type="button" class="chip selected" data-bt-rtab="overview">Overview &amp; Charts</button>
       <button type="button" class="chip" data-bt-rtab="optimizer">Parameter Optimizer</button>
@@ -546,7 +546,7 @@ export function mountBacktestStudio({ root, instrument, getInstruments, storage,
       ];
       const wf = r.walkForward;
       const wfTable = wf && wf.inSample && wf.outOfSample ? `<div class="bt-wf-box">
-       <h3>Walk-Forward Overfitting Check (${wf.splitPct}% In-Sample vs ${100 - wf.splitPct}% Out-of-Sample)</h3>
+       <h3>Chronological split (${wf.splitPct}% In-Sample vs ${100 - wf.splitPct}% Out-of-Sample)</h3>
        <p class="bt-hint">Compares earlier training window against unseen later candles (split at ${fmtTime(wf.splitTime)}).</p>
        <div class="practice-table" tabindex="0"><table>
         <thead><tr><th>Segment</th><th>Bars</th><th>Trades</th><th>Net Return</th><th>Sharpe</th><th>Max DD</th><th>Win Rate</th><th>Profit Factor</th></tr></thead>
@@ -591,13 +591,13 @@ export function mountBacktestStudio({ root, instrument, getInstruments, storage,
       const defMax = Math.min(firstP.max, Math.round(firstP.current * 1.8) + 2);
       const defStep = Math.max(1, Math.round((defMax - defMin) / 10));
       body.innerHTML = `
-       <p class="data-note">Sweep any parameter across a custom range (up to 40 iterations) to see sensitivity and compare Out-of-Sample stability. Click <strong>Apply</strong> on any row to adopt that setting.</p>
+       <p class="data-note">Rank up to 40 settings on the initial training period. Each of three later windows tests the best setting chosen from earlier data only. Positions close at each boundary.</p>
        <form id="bt-sweep-form" class="bt-sweep-form">
         <label>Parameter to optimize<select name="path">${params.map(p => `<option value="${esc(p.path)}">${esc(p.label)} (now ${p.current})</option>`).join('')}</select></label>
         <label>Min<input name="min" type="number" step="any" value="${defMin}" required></label>
         <label>Max<input name="max" type="number" step="any" value="${defMax}" required></label>
         <label>Step<input name="step" type="number" min="0.01" step="any" value="${defStep}" required></label>
-        <label>Rank by<select name="rankBy"><option value="sharpe">Sharpe ratio</option><option value="totalReturnPct">Net return %</option><option value="profitFactor">Profit factor</option><option value="oosReturnPct">Out-of-sample return %</option></select></label>
+        <label>Rank by<select name="rankBy"><option value="sharpe">Sharpe ratio</option><option value="totalReturnPct">Net return %</option><option value="profitFactor">Profit factor</option></select></label>
         <button type="submit" class="button primary">${icon('sliders-horizontal')} Run sweep</button>
        </form>
        <div id="bt-sweep-output">${renderSweepTable(lastSweep)}</div>`;
@@ -682,8 +682,9 @@ export function mountBacktestStudio({ root, instrument, getInstruments, storage,
   function renderSweepTable(sweep) {
     if (!sweep) return '<p class="data-note">Configure a parameter range above and click Run sweep.</p>';
     if (!sweep.ready) return `<p class="data-note negative">${esc(sweep.reason)}</p>`;
-    return `<div class="practice-table" tabindex="0"><table>
-     <thead><tr><th>Value</th><th>Net Return</th><th>OOS Return</th><th>Sharpe</th><th>Profit Factor</th><th>Max DD</th><th>Win Rate</th><th>Trades</th><th></th></tr></thead>
+    const audit=sweep.folds.map(f=>f.value===null?'No eligible trades':`${f.value} → ${pct(f.totalReturnPct)}`).join(' · ');
+    return `<p class="data-note">Walk-forward return ${pct(sweep.forwardPct)} · ${esc(audit)}</p><div class="practice-table" tabindex="0"><table>
+     <thead><tr><th>Value</th><th>Training return</th><th>First test</th><th>Sharpe</th><th>Profit Factor</th><th>Max DD</th><th>Win Rate</th><th>Trades</th><th></th></tr></thead>
      <tbody>${sweep.rows.map(row => `<tr>
       <td><strong>${row.value}</strong></td>
       <td class="${tone(row.totalReturnPct)}">${pct(row.totalReturnPct)}</td>

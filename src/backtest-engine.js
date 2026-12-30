@@ -370,7 +370,7 @@ function summarizeSegment(equitySlice, tradesSlice, initialEquity, barsPerYear) 
   };
 }
 
-export function runOpenBacktest(rawBars, userConfig = {}, { interval, precomputed = null } = {}) {
+export function runOpenBacktest(rawBars, userConfig = {}, { interval, precomputed = null, firstDecision = 0, settleAtEnd = false } = {}) {
   const bars = precomputed?.bars ?? normalizeCandles(rawBars);
   if (bars.length < 30) return { ready: false, reason: `Backtesting needs at least 30 valid candles (${bars.length} available).` };
 
@@ -399,8 +399,11 @@ export function runOpenBacktest(rawBars, userConfig = {}, { interval, precompute
   }
 
   // Warmup: wait until at least 2 bars so crosses work, or skip leading all-null warmup cleanly
-  const firstSignal = Math.min(20, Math.floor(bars.length * 0.15));
+  const firstSignal = Math.max(firstDecision, Math.min(20, Math.floor(bars.length * 0.15)));
   const stepSec = inferStepSeconds(bars, interval);
+  if (bars.some((b,i) => i > 0 && b.time - bars[i-1].time !== stepSec)) {
+    return { ready:false, reason:'Missing candles or mixed intervals. Supply a continuous series to avoid simulated fills across gaps.' };
+  }
   const barsPerYear = (365.25 * 86400) / Math.max(stepSec, 60);
 
   let cash = initialCapital;
@@ -543,6 +546,9 @@ export function runOpenBacktest(rawBars, userConfig = {}, { interval, precompute
 
     if (position) barsInMarket++;
 
+    if (settleAtEnd && position && i === bars.length - 1) {
+      closePosition(bar.close, bar, i, 'End of test window');
+    }
     // 3. Mark-to-market equity at bar close
     let unrealized = 0;
     if (position) {
@@ -592,7 +598,7 @@ export function runOpenBacktest(rawBars, userConfig = {}, { interval, precompute
       splitPct,
       splitTime,
       inSample: summarizeSegment(equityCurve.slice(0, splitIdx), isTrades, equityCurve[0].value, barsPerYear),
-      outOfSample: summarizeSegment(equityCurve.slice(splitIdx), oosTrades, equityCurve[splitIdx].value, barsPerYear),
+      outOfSample: summarizeSegment(equityCurve.slice(splitIdx - 1), oosTrades, equityCurve[splitIdx - 1].value, barsPerYear),
     };
   }
 
@@ -654,6 +660,7 @@ export function extractSweepableParameters(config) {
 export function setParameterAtPath(config, path, value) {
   const clone = structuredClone(config);
   const parts = String(path).split('.');
+  if(parts.some(k=>['__proto__','constructor','prototype'].includes(k))) return clone;
   let cur = clone;
   for (let i = 0; i < parts.length - 1; i++) {
     const k = /^\d+$/.test(parts[i]) ? Number(parts[i]) : parts[i];
@@ -677,32 +684,66 @@ export function runParameterSweep(bars, baseConfig, { path, min, max, step, rank
   if (!values.length) return { ready: false, reason: 'No parameter values in sweep range.' };
 
   const normBars = normalizeCandles(bars);
-  const precomputed = normBars.length >= 30
-    ? { bars: normBars, closes: normBars.map(b => b.close), atr14: atr(normBars, 14), cache: new Map() }
-    : null;
-  const rows = values.map(value => {
-    const nextCfg = setParameterAtPath(baseConfig, path, value);
-    const res = runOpenBacktest(normBars, nextCfg, { interval, precomputed });
-    return {
-      value,
-      ready: res.ready,
-      totalReturnPct: res.ready ? res.totalReturnPct : null,
-      sharpe: res.ready ? res.sharpe : null,
-      profitFactor: res.ready ? res.profitFactor : null,
-      maxDrawdownPct: res.ready ? res.maxDrawdownPct : null,
-      winRatePct: res.ready ? res.winRatePct : null,
-      tradesCount: res.ready ? res.tradesCount : 0,
-      oosReturnPct: res.walkForward?.outOfSample?.totalReturnPct ?? null,
+  if (!['sharpe','totalReturnPct','profitFactor'].includes(rankBy)) {
+    return { ready:false, reason:'Rank by a training metric. The later period is reserved for validation.' };
+  }
+  const split = Number(baseConfig.splitPct ?? 70);
+  const start = Math.floor(normBars.length * split / 100);
+  if (!(split >= 20 && split <= 90 && start >= 30 && normBars.length - start >= 6)) {
+    return {ready:false, reason:'Set a 20–90% split with at least 30 training candles and 6 later candles.'};
+  }
+  // Expanding training prefixes. Each winning setting is frozen before the
+  // following fold, which starts flat and pays both entry and exit costs.
+  function evaluatePrefix(normBars) {
+    const precomputed = normBars.length >= 30
+      ? { bars: normBars, closes: normBars.map(b => b.close), atr14: atr(normBars, 14), cache: new Map() }
+      : null;
+    const rows = values.map(value => {
+      const nextCfg = setParameterAtPath(baseConfig, path, value);
+      const res = runOpenBacktest(normBars, { ...nextCfg, splitPct:0 }, { interval, precomputed, settleAtEnd:true });
+      return {
+        value,
+        ready: res.ready,
+        totalReturnPct: res.ready ? res.totalReturnPct : null,
+        sharpe: res.ready ? res.sharpe : null,
+        profitFactor: res.ready ? res.profitFactor : null,
+        maxDrawdownPct: res.ready ? res.maxDrawdownPct : null,
+        winRatePct: res.ready ? res.winRatePct : null,
+        tradesCount: res.ready ? res.tradesCount : 0,
+        oosReturnPct: null,
+      };
+    }).filter(r => r.ready);
+  
+    const scoreOf = r => {
+      const v = r[rankBy];
+      if (v === Infinity) return 1e9;
+      return Number.isFinite(v) ? v : -1e9;
     };
-  }).filter(r => r.ready);
-
-  const scoreOf = r => {
-    const v = r[rankBy];
-    if (v === Infinity) return 1e9;
-    return Number.isFinite(v) ? v : -1e9;
-  };
-  rows.sort((a, b) => scoreOf(b) - scoreOf(a));
-  return { ready: true, path, rankBy, rows };
+    rows.sort((a, b) => scoreOf(b) - scoreOf(a));
+    return rows;
+  }
+  const folds = [];
+  let rows;
+  for(let k=0;k<3;k++){
+    const begin = start + Math.floor((normBars.length-start)*k/3);
+    const end = start + Math.floor((normBars.length-start)*(k+1)/3);
+    const ranked = evaluatePrefix(normBars.slice(0,begin));
+    if(!ranked.length) return {ready:false,reason:'No valid training runs. Check rules and data continuity.'};
+    if(!rows) rows = ranked;
+    const best = ranked.find(row=>row.tradesCount>0 && row[rankBy] !== null);
+    if(!best){
+      folds.push({begin,end,value:null,totalReturnPct:0,tradesCount:0});
+      continue;
+    }
+    const cfg = setParameterAtPath(baseConfig,path,best.value);
+    const test = runOpenBacktest(normBars.slice(0,end), {...cfg,splitPct:0},
+      {interval,firstDecision:begin-1,settleAtEnd:true});
+    if(!test.ready)return test;
+    if(k===0) best.oosReturnPct=test.totalReturnPct;
+    folds.push({begin,end,value:best.value,totalReturnPct:test.totalReturnPct,tradesCount:test.tradesCount});
+  }
+  const forwardPct = (folds.reduce((v,f)=>v*(1+f.totalReturnPct/100),1)-1)*100;
+  return {ready:true,path,rankBy,rows,folds,forwardPct};
 }
 
 export function parseOHLCVImport(rawText) {
@@ -758,19 +799,22 @@ export function parseOHLCVImport(rawText) {
       });
     }
   }
-  const bars = normalizeCandles(rawRows).slice(-6000);
+  const bars = normalizeCandles(rawRows);
+  if (bars.length !== rawRows.length) throw Error('Invalid or duplicate candles. Check timestamps and OHLCV fields before testing.');
+  if (bars.length > 50000) throw Error('Import up to 50,000 candles per test. Split larger datasets into consecutive windows.');
   if (bars.length < 30) throw Error(`Only ${bars.length} valid OHLCV rows found (minimum 30 required).`);
   return bars;
 }
 
 function parseTimestamp(raw) {
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return raw > 1e12 ? Math.floor(raw / 1000) : Math.floor(raw);
-  }
   const str = String(raw ?? '').trim();
-  if (/^\d{9,13}$/.test(str)) {
-    const n = Number(str);
-    return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+  // Binance spot archives switched to microseconds in January 2025.
+  // Strip fractional digits as text before conversion to avoid rounding a boundary.
+  if (/^\d+$/.test(str)) {
+    const digits = str.length;
+    if (![9,10,12,13,15,16,18,19].includes(digits)) return NaN;
+    const scale = digits <= 10 ? 0 : digits <= 13 ? 3 : digits <= 16 ? 6 : 9;
+    return Number(str.slice(0,digits-scale));
   }
   const ms = Date.parse(str);
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : NaN;

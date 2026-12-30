@@ -535,7 +535,7 @@ export function computeOrderBookImbalance(orderBook) {
   if (!Array.isArray(bids) || !Array.isArray(asks) || !bids.length || !asks.length) return null;
   let bidNotional = 0;
   let askNotional = 0;
-  const depth = Math.min(10, bids.length, asks.length);
+  const depth = Math.min(20, bids.length, asks.length);
   for (let i = 0; i < depth; i++) {
     const bp = Number(bids[i]?.[0]), bs = Number(bids[i]?.[1]);
     const ap = Number(asks[i]?.[0]), as = Number(asks[i]?.[1]);
@@ -606,7 +606,7 @@ function analyzeInflection({
     downSignals.push('Upper-wick supply rejection near range highs');
   }
 
-  // 5. Real-Time Executed Taker Flow (cannot be spoofed!) + Resting L2 Order Book Depth
+  // 5. Real-time executed taker flow + Resting L2 Order Book Depth
   const tapeInfo = tradeFlow?.ready && tradeFlow.tradeCount >= 6 ? tradeFlow : null;
   if (tapeInfo) {
     if (tapeInfo.deltaRatio >= 0.16) {
@@ -840,8 +840,8 @@ export function evaluateLiveReading(closedState, { liveBar = null, liveQuote = n
   // Compact deterministic revision key bucketed cleanly so tiny sub-pip jitter doesn't churn DOM
   const priceSig = liveAtr > 0 ? Math.round(spot / Math.max(liveAtr * 0.008, spot * 0.00015)) : Math.round(spot * 100);
   const countdownBucket = remainingSec > 3600 ? Math.floor(remainingSec / 60) : Math.floor(remainingSec / 15);
-  const bookSig = bookInfo ? Math.round(bookInfo.bidSharePct / 5) : 0;
-  const tapeSig = inflection.tapeInfo ? Math.round(inflection.tapeInfo.buySharePct / 5) : 0;
+  const bookSig = bookInfo ? Math.round(bookInfo.bidSharePct / 5) : -1;
+  const tapeSig = inflection.tapeInfo ? Math.round(inflection.tapeInfo.buySharePct / 5) : -1;
   const revisionKey = `${closedState.closedAt}:${priceSig}:${inflection.adjustedConviction}:${countdownBucket}:${Math.round(liveRsi * 2)}:${Math.round((volumePace ?? 0) * 10)}:${bookSig}:${tapeSig}`;
 
   return {

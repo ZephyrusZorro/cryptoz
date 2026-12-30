@@ -2,7 +2,7 @@ import { atr, normalizeCandles, sma } from './analytics.js';
 import { INTERVALS, validInstrument } from './preferences.js';
 import { FORECAST_MAX_CANDLES, validForecastHorizon } from './forecast-settings.js';
 
-export const FORECAST_VERSION = 'adaptive-v6';
+export const FORECAST_VERSION = 'adaptive-v6.1';
 export const FORECAST_HORIZON = 5;
 export const FORECAST_HORIZONS = Object.freeze([FORECAST_HORIZON, 12, 24]);
 export const MIN_HOLDOUT_ORIGINS = 50;
@@ -50,6 +50,7 @@ const BENCHMARKS = [
   { id: 'historical', label: 'Historical up rate', field: 'baselineProbability' },
   { id: 'recent', label: 'Recent up rate', field: 'recentBaselineProbability' },
   { id: 'momentum', label: 'Last-close momentum', field: 'momentumBaselineProbability' },
+  { id: 'even', label: 'Even chance (50%)', field: 'evenProbability' },
 ];
 
 export function forecastHistoryMinimum(horizon = FORECAST_HORIZON) {
@@ -474,7 +475,7 @@ function train(features, binnedFeatures, labels, rows, origin, horizon) {
     first, last,
     baselineProbability: baseline,
     recentBaselineProbability: recentBaseline,
-    momentumBaselineProbability: 0.5 + 0.25 * move,
+    momentumBaselineProbability: 0.5 + 0.25 * move, evenProbability: 0.5,
   };
 }
 
@@ -547,9 +548,15 @@ function reportBand({ lower, upper, count, ups, scoreTotal }) {
   return { lower, upper, count, averageScore: count ? scoreTotal / count : null, observedRate };
 }
 
-function calibratedScore(band, rawProbability) {
+// Correct only persistent bias. Pooling every score in the same bin toward
+// its hit rate also erases useful differences between scores in that bin.
+export function calibratedScore(band, rawProbability) {
   if (band.count < MIN_RELIABILITY_CASES) return rawProbability;
-  return (band.ups + MIN_RELIABILITY_CASES * rawProbability) / (band.count + MIN_RELIABILITY_CASES);
+  const bias = (band.ups - band.scoreTotal) / band.count;
+  const margin = 1.96 * 0.5 / Math.sqrt(band.count);
+  if (Math.abs(bias) <= margin) return rawProbability;
+  const correction = Math.sign(bias) * (Math.abs(bias) - margin);
+  return Math.min(0.99, Math.max(0.01, rawProbability + correction));
 }
 
 function currentReliability(band, score) {
@@ -669,7 +676,7 @@ function historicalAnalogs(features, rows, first, last, query, horizon, step) {
   }
   scored.sort((a, b) => a.d2 - b.d2);
   const selected = [];
-  const minSep = Math.max(3, Math.floor(horizon / 2));
+  const minSep = Math.max(3, horizon);
   for (const item of scored) {
     if (selected.some(prev => Math.abs(prev.index - item.index) < minSep)) continue;
     selected.push(item);
@@ -787,22 +794,34 @@ function probabilityConsistentCorridor({ currentClose, probabilityUp, analogs, s
   };
 }
 
+// Default spot paper-trading costs. Entry is the next open, exit the horizon close.
+export function netSpotReturn(entry, exit, feeBps = 10, slipBps = 5) {
+  const f = feeBps / 10000, s = slipBps / 10000;
+  return 100 * (exit * (1 - s) * (1 - f) / (entry * (1 + s) * (1 + f)) - 1);
+}
+
+function spotEvidence(origins, probabilityUp, corridor) {
+  const band = bandFor(probabilityUp);
+  const matches = origins.filter(row => bandFor(row.modelProbability) === band);
+  const count = matches.length;
+  const averageNetPct = count ? matches.reduce((s,row) => s + row.netLongPct,0) / count : null;
+  const wins = matches.filter(row => row.netLongPct > 0).length;
+  const projectedNetPct = corridor ? netSpotReturn(100, 100 + corridor.expectedReturnPct) : null;
+  return { count, wins, averageNetPct, projectedNetPct,
+    clearsCosts: count >= MIN_RELIABILITY_CASES && averageNetPct > 0 && projectedNetPct > 0 };
+}
+
 function buildProjection({ currentClose, probabilityUp, verifiedCall, fitted, drivers, regime, analogs, scenarios, evidence, horizon, interval }) {
   if (!Number.isFinite(currentClose) || currentClose <= 0) return null;
   const corridor = probabilityConsistentCorridor({
     currentClose, probabilityUp, analogs, scenarios, origins: evidence?.origins, horizon,
   });
 
-  // Ensure lean label, probability, and expected return never contradict each other
+  const spot = spotEvidence(evidence.origins, probabilityUp, corridor);
   const expPct = corridor?.expectedReturnPct ?? 0;
-  const lean = probabilityUp >= 0.56 ? 'Bullish directional edge'
-    : probabilityUp >= 0.53 && expPct >= 0 ? 'Modest upside lean'
-    : probabilityUp <= 0.44 ? 'Bearish directional edge'
-    : probabilityUp <= 0.47 && expPct <= 0 ? 'Modest downside lean'
-    : 'Balanced / two-sided range';
-  const leanTone = probabilityUp >= 0.53 && expPct >= -0.05 ? 'up'
-    : probabilityUp <= 0.47 && expPct <= 0.05 ? 'down'
-    : 'neutral';
+  const leanTone = probabilityUp >= 0.53 && expPct > 0 ? 'up'
+    : probabilityUp <= 0.47 && expPct < 0 ? 'down' : 'neutral';
+  const lean = leanTone === 'up' ? 'Upside lean' : leanTone === 'down' ? 'Downside lean' : 'Mixed evidence';
 
   // Expert consensus dispersion (agreement across the 5 distinct models)
   const probs = Object.values(fitted.expertProbabilities).filter(Number.isFinite);
@@ -824,6 +843,12 @@ function buildProjection({ currentClose, probabilityUp, verifiedCall, fitted, dr
     const skewStr = corridor.skewRatio !== null ? ` (upside/downside payoff ratio ${corridor.skewRatio.toFixed(2)}×)` : '';
     reasons.push(`Probability-weighted expected move over ${horizon} ${interval} bars is ${expStr}${skewStr}, with interquartile corridor ${corridor.bearPct.toFixed(2)}% to ${corridor.bullPct >= 0 ? '+' : ''}${corridor.bullPct.toFixed(2)}%.`);
   }
+  if (spot.projectedNetPct !== null) {
+    const audit = spot.count
+      ? `In this score band, ${spot.wins}/${spot.count} historical next-open entries cleared costs (mean ${spot.averageNetPct.toFixed(2)}%).`
+      : 'No prior test entries in this score band.';
+    reasons.push(`Spot research · Estimated net move from the last close ${spot.projectedNetPct.toFixed(2)}% with 0.10% fees and 0.05% slippage per side. ${audit}`);
+  }
   if (regime) {
     reasons.push(`Regime diagnostics: ${regime.structure.toLowerCase()} structure, ${regime.dynamics.toLowerCase()} dynamics (Hurst tilt ${regime.hurstTilt >= 0 ? '+' : ''}${regime.hurstTilt.toFixed(2)}), ${regime.stretch.toLowerCase()}, and ${regime.volatility.toLowerCase()} volatility (ATR ${regime.atrPct.toFixed(2)}%/bar).`);
   }
@@ -834,7 +859,7 @@ function buildProjection({ currentClose, probabilityUp, verifiedCall, fitted, dr
     const skillPct = (evidence.brierSkill * 100).toFixed(1);
     if (verifiedCall) {
       reasons.push(`Passed all 5 strict walk-forward validation gates across ${evidence.count} non-overlapping tests (${evidence.brierSkill >= 0 ? '+' : ''}${skillPct}% Brier skill vs ${evidence.strongestBaseline.label.toLowerCase()}).`);
-    } else {
+    } else if (!evidence.passed) {
       const missed = Object.entries(evidence.checks).filter(([, ok]) => !ok).map(([k]) => ({
         sample: 'sample size', bothOutcomes: 'class balance', brierGain: 'Brier edge', accuracy: 'accuracy parity', stability: 'recent block stability',
       }[k] ?? k));
@@ -849,7 +874,7 @@ function buildProjection({ currentClose, probabilityUp, verifiedCall, fitted, dr
   }));
 
   return {
-    currentClose, lean, leanTone, verifiedCall, probabilityUp, corridor, reasons, expertWeights,
+    currentClose, lean, leanTone, verifiedCall, probabilityUp, corridor, reasons, expertWeights, spot,
     consensus: { agreement, upVotes, downVotes, total: probs.length, spreadPct: spread },
     invalidation: regime ? {
       supportLevel: regime.supportLevel,
@@ -930,8 +955,9 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
     cases.push({
       ...record, trainingCount: count, calibrationCount: band.count,
       actualReturn: Number.isFinite(actualReturn) ? actualReturn : null,
-      modelProbability, calibrated: band.count >= MIN_RELIABILITY_CASES,
-      baselineProbability, recentBaselineProbability, momentumBaselineProbability,
+      modelProbability, calibrated: modelProbability !== rawProbability,
+      baselineProbability, recentBaselineProbability, momentumBaselineProbability, evenProbability: 0.5,
+      netLongPct: netSpotReturn(rows[i + 1].open, rows[i + horizon].close),
     });
   }
   const origins = cases.slice(calibrationOrigins.length);
@@ -969,6 +995,13 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
     : probabilityUp <= 1 - MIN_DIRECTION_PROBABILITY ? 'not-higher' : null;
   if (!direction) { attachProjection(false); return abstain('The current estimate is too close to an even chance for a directional call.'); }
   if (!result.reliability.current.supported) { attachProjection(false); return abstain('The current score band has insufficient directional support in past test cases.'); }
+  attachProjection(false);
+  if (direction === 'up' && !result.projection?.spot.clearsCosts) {
+    return abstain('Insufficient evidence of a positive spot return after simulated costs.');
+  }
+  if (direction === 'not-higher' && !(result.projection?.corridor?.expectedReturnPct < 0)) {
+    return abstain('The probability and projected price move disagree.');
+  }
   attachProjection(true);
   const benchmarkId = result.evidence.strongestBaseline.id;
   const benchmarkField = BENCHMARKS.find(item => item.id === benchmarkId).field;

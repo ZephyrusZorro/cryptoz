@@ -122,7 +122,7 @@ test('each horizon has time-aligned held-out cases and its own strongest same-or
   for (const length of [5, 12, 24]) {
     const { evidence } = horizons[length];
     assert.ok(evidence.count >= 50);
-    const fields = ['baselineProbability', 'recentBaselineProbability', 'momentumBaselineProbability'];
+    const fields = ['baselineProbability', 'recentBaselineProbability', 'momentumBaselineProbability', 'evenProbability'];
     const errors = fields.map(field => evidence.origins.reduce((loss, row) =>
       loss + (row[field] - row.actualUp) ** 2, 0) / evidence.count);
     assert.deepEqual(evidence.baselines.map(b => b.brier), errors);
@@ -176,7 +176,7 @@ test('a UTC history start excludes earlier candles and incomplete requested hist
 test('held-out model calibration excludes the current outcome and earlier outcomes inside the embargo', () => {
   const { evidence, reliability } = evaluate(series(1_061));
   const band = probability => probability < 0.4 ? 0 : probability < 0.6 ? 1 : 2;
-  assert.ok(reliability.calibratedOrigins > 0);
+  assert.equal(reliability.calibratedOrigins, evidence.origins.filter(x=>x.calibrated).length);
   const cases = [...evidence.calibrationOrigins, ...evidence.origins];
   for (const row of evidence.origins) {
     const prior = cases.filter(item => item.targetCloseAt <= row.asOf - step).slice(-60)
@@ -187,7 +187,11 @@ test('held-out model calibration excludes the current outcome and earlier outcom
       continue;
     }
     const priorUps = prior.reduce((sum, item) => sum + item.actualUp, 0);
-    assert.equal(row.modelProbability, (priorUps + 12 * row.rawProbability) / (prior.length + 12));
+    const bias = (priorUps - prior.reduce((s,x)=>s+x.rawProbability,0)) / prior.length;
+    const margin = 0.98 / Math.sqrt(prior.length);
+    assert.ok(prior.length >= 12 && Math.abs(bias) > margin);
+    const expected = row.rawProbability + Math.sign(bias) * (Math.abs(bias)-margin);
+    assert.equal(row.modelProbability, Math.min(.99,Math.max(.01,expected)));
   }
 });
 
@@ -271,10 +275,10 @@ test('the worker responds to a failed request and accepts the next valid analysi
   assert.ok(response.result.horizons[12].evidence.count >= 50);
 });
 
-test('adaptive-v6 exposes causal market regime, 13 feature drivers, 5 experts, probability-consistent corridor and trajectory fan without future leakage', () => {
+test('adaptive-v6.1 exposes causal market regime, 13 feature drivers, 5 experts, probability-consistent corridor and trajectory fan without future leakage', () => {
   const bars = series(1_062);
   const res = evaluate(bars, { singleHorizon: true });
-  assert.equal(res.version, 'adaptive-v6');
+  assert.equal(res.version, 'adaptive-v6.1');
   assert.ok(Number.isFinite(res.evidence.brierSkill) && res.evidence.brierSkill > 0);
   assert.ok(res.regime && ['Trending up', 'Trending down', 'Ranging / mixed'].includes(res.regime.structure));
   assert.ok(['Quiet', 'Normal', 'Elevated'].includes(res.regime.volatility));

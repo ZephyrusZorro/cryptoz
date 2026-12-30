@@ -8,10 +8,11 @@ const PRESET_VERSION = 'adaptive-v2';
 const PRIOR_VERSION = 'adaptive-v3';
 const V4_VERSION = 'adaptive-v4';
 const V5_VERSION = 'adaptive-v5';
-const MAX_RECORDS = { [LEGACY_VERSION]: 192, [PRESET_VERSION]: 384, [PRIOR_VERSION]: 384, [V4_VERSION]: 384, [V5_VERSION]: 384, [FORECAST_VERSION]: 384 };
+const V6_VERSION = 'adaptive-v6';
+const MAX_RECORDS = { [LEGACY_VERSION]: 192, [PRESET_VERSION]: 384, [PRIOR_VERSION]: 384, [V4_VERSION]: 384, [V5_VERSION]: 384, [V6_VERSION]: 384, [FORECAST_VERSION]: 384 };
 const MAX_PER_SCOPE = 32;
-const MAX_SERIALIZED_LENGTH = 512_000;
-const BENCHMARK_IDS = new Set(['historical', 'recent', 'momentum']);
+const MAX_SERIALIZED_LENGTH = 1_500_000;
+const BENCHMARK_IDS = new Set(['historical', 'recent', 'momentum', 'even']);
 
 const stepFor = interval => typeof interval === 'string' && Object.hasOwn(INTERVALS, interval) ? INTERVALS[interval] : 0;
 const positivePrice = value => Number.isFinite(value) && value > 0;
@@ -37,7 +38,7 @@ export function summarizeForecasts(rows, version=FORECAST_VERSION) {
     end = row.targetCloseAt;
     correct += Number((row.direction === 'up') === Boolean(up));
     modelLoss += (row.probabilityUp-up)**2;
-    baselineLoss += (row.baselineProbabilityUp-up)**2;
+    baselineLoss += ((row.benchmarkProbabilityUp ?? row.baselineProbabilityUp)-up)**2;
   }
   return {settled, correct, pending:unique.filter(row=>!row.outcome).length,
     modelBrier:settled?modelLoss/settled:null, baselineBrier:settled?baselineLoss/settled:null};
@@ -50,7 +51,7 @@ function forecastFields(row) {
   const suffix = venue === 'binance' ? 'USDT' : '-USD';
   if (!validInstrument({ venue, symbol, base: symbol.slice(0, -suffix.length), quote })) return null;
   const step = stepFor(interval);
-  const windowedVersion = version === PRIOR_VERSION || version === V4_VERSION || version === V5_VERSION || version === FORECAST_VERSION;
+  const windowedVersion = version === PRIOR_VERSION || version === V4_VERSION || version === V5_VERSION || version === V6_VERSION || version === FORECAST_VERSION;
   const supported = version === LEGACY_VERSION && horizon === FORECAST_HORIZON
     || version === PRESET_VERSION && FORECAST_HORIZONS.includes(horizon)
     || windowedVersion && validForecastHorizon(horizon)
