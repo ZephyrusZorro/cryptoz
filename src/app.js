@@ -13,7 +13,7 @@ import {ANALYST_ASSETS,analystAssetKey} from './analyst-research.js';
 import {computeCandleMetrics,renderAnalystChartCard,renderCoverageMatrix} from './analyst-desk.js';
 import {buildStudyPov} from './study-pov.js';
 import {computeOrderBookImbalance} from './live-reading-engine.js';
-import {createOrderFlowTracker,summarizeBookWalls} from './order-flow.js';
+import {createOrderFlowTracker,summarizeBookWalls,freshBook} from './order-flow.js';
 import './paper.css';
 import './decision-desk.css';
 import './workbench.css';
@@ -717,6 +717,17 @@ let forecastRun=null,forecastView=null,forecastScope=null,settlePass=null,foreca
 let bookEma={key:null,value:null,samples:0};
 const orderFlow=createOrderFlowTracker();
 let lastTradePaint=0;
+function verifiedTape(){
+ const flow=orderFlow.snapshot();
+ return flow.ready&&flow.complete&&flow.meta.mode==='live'?flow:null;
+}
+// Age out the last rendered verdict even when neither the socket nor REST responds.
+setInterval(()=>{
+ if(page!=='terminal'||!terminal||terminal.historyAnchor||document.hidden)return;
+ if(activeBook&&!freshBook(activeBook))updateBook(null);
+ if(Date.now()-lastTradePaint>=1000)paintOrderFlow(true);
+ if(Date.now()-(terminal.lastLiveSummaryAt??0)>1000)updateSummary();
+},1000);
 function resetForecast(){
  forecastRun?.abort();forecastRun=null;forecastView=null;forecastScope=null;settlePass=null;
 }
@@ -826,7 +837,7 @@ function bindForecastForm(){
 function exportForecastCases(){
  const rows=forecastView?.result?.evidence?.origins;if(!rows?.length||!terminal)return;
  const date=t=>new Date(t*1000).toISOString();
- download(`cryptoz-test-${terminal.instrument.venue}-${terminal.instrument.symbol}-${terminal.interval}-${forecastHorizon}bars.csv`,serializeCSV(['origin_close_utc','target_close_utc','training_labels_through_utc','horizon_bars','model_score_up','historical_rate_up','recent_rate_up','last_close_momentum','actual_higher','actual_return'],rows.map(r=>[date(r.asOf),date(r.targetCloseAt),date(r.trainedThrough),r.horizon??forecastHorizon,r.modelProbability,r.baselineProbability,r.recentBaselineProbability??'',r.momentumBaselineProbability??'',r.actualUp,r.actualReturn??''])),'text/csv');
+ download(`cryptoz-test-${terminal.instrument.venue}-${terminal.instrument.symbol}-${terminal.interval}-${forecastHorizon}bars.csv`,serializeCSV(['origin_close_utc','target_close_utc','training_labels_through_utc','horizon_bars','model_score_up','historical_rate_up','recent_rate_up','last_close_momentum','actual_higher','actual_return','spot_net_pct','even_chance','raw_score_up'],rows.map(r=>[date(r.asOf),date(r.targetCloseAt),date(r.trainedThrough),r.horizon??forecastHorizon,r.modelProbability,r.baselineProbability,r.recentBaselineProbability??'',r.momentumBaselineProbability??'',r.actualUp,r.actualReturn??'',r.netLongPct??'',r.evenProbability??'',r.rawProbability??''])),'text/csv');
 }
 
 function exportForecastJournal(){
@@ -960,8 +971,8 @@ function updateSummary(){
   confirmedThrough:terminal.confirmedThrough,
   liveBar:liveMode?terminal.getLiveBar():null,
   liveQuote:liveMode?terminal.currentQuote():null,
-  orderBook:liveMode?(activeBook?.data??null):null,
-  tradeFlow:liveMode?orderFlow.snapshot():null,
+  orderBook:liveMode?freshBook(activeBook):null,
+  tradeFlow:liveMode?verifiedTape():null,
   sentiment:liveMode?(data.sentiment?.data??null):null,
   includeLive:liveMode
  });
@@ -1045,15 +1056,15 @@ function paintOrderFlow(force=false){
   if($('#trade-source'))$('#trade-source').textContent='Awaiting exchange tape';
   return;
  }
- const walls=summarizeBookWalls(activeBook?.data);
+ const walls=snap.complete&&snap.meta.mode==='live'&&activeBook?.cache==='live'?summarizeBookWalls(freshBook(activeBook,now)):null;
  let alignmentNote='';
  if(walls){
   const bookUp=walls.imbalance>=0.14,bookDown=walls.imbalance<=-0.14;
   const tapeUp=snap.deltaRatio>=0.09,tapeDown=snap.deltaRatio<=-0.09;
   if((bookUp&&tapeUp)||(bookDown&&tapeDown)){
-   alignmentNote=`Confirmed by resting book: executed market flow (${snap.buySharePct}% buy) and resting top-${walls.levels} limit depth (${walls.bidSharePct}% bids) align in the same direction.`;
+   alignmentNote=`Resting book agrees: executed market flow (${snap.buySharePct}% buy) and resting top-${walls.levels} limit depth (${walls.bidSharePct}% bids) align in the same direction.`;
   }else if((bookUp&&tapeDown)||(bookDown&&tapeUp)){
-   alignmentNote=`Tape vs. book divergence: executed market orders lean ${tapeUp?'BUY':'SELL'} (${tapeUp?snap.buySharePct:snap.sellSharePct}%), while resting L2 walls sit ${bookUp?'bid-heavy':'ask-heavy'} (${bookUp?walls.bidSharePct:walls.askSharePct}%) — trust executed trades over passive limit walls.`;
+   alignmentNote=`Tape vs. book divergence: executed market orders lean ${tapeUp?'BUY':'SELL'} (${tapeUp?snap.buySharePct:snap.sellSharePct}%), while resting L2 walls sit ${bookUp?'bid-heavy':'ask-heavy'} (${bookUp?walls.bidSharePct:walls.askSharePct}%) — these measures can change independently.`;
   }
  }
  const deltaTone=snap.netDeltaQuote>0?'positive':snap.netDeltaQuote<0?'negative':'muted';
@@ -1063,10 +1074,10 @@ function paintOrderFlow(force=false){
   :`None ≥ ${moneyMarkup(snap.whaleThreshold,quote,'compact')}`;
  const vTone=snap.verdict.tone==='up'?'positive':snap.verdict.tone==='down'?'negative':'';
  pressure.innerHTML=`<div class="flow-head">
-   <div><span class="eyebrow">REAL-TIME MARKET ORDERS · ${esc(snap.windowLabel.toUpperCase())}</span><strong class="flow-verdict ${vTone}">${esc(snap.verdict.label)}</strong></div>
+   <div><span class="eyebrow">REAL-TIME MARKET ORDERS · ${esc(snap.windowLabel.toUpperCase())}</span><strong class="flow-verdict ${vTone}">${snap.complete?esc(snap.verdict.label):'Collecting trades'}</strong></div>
    <span class="flow-pill ${vTone}">${snap.meta.mode==='live'?'LIVE TAPE':'SNAPSHOT'} · ${snap.tradeCount} prints</span>
   </div>
-  <p class="flow-summary">${esc(snap.verdict.summary)}</p>
+  <p class="flow-summary">${snap.complete?esc(snap.verdict.summary):'Partial sample. Directional analysis resumes after a continuous minute of trades.'}</p>
   <div class="flow-meter-wrap" aria-label="Executed buy versus sell dollar volume">
    <div class="flow-meter-labels"><span class="positive">Buying ${snap.buySharePct}% · ${moneyMarkup(snap.buyNotional,quote,'compact')}</span><span class="negative">Selling ${snap.sellSharePct}% · ${moneyMarkup(snap.sellNotional,quote,'compact')}</span></div>
    <div class="flow-meter-bar"><span class="flow-buy" style="width:${snap.buySharePct}%"></span><span class="flow-sell" style="width:${snap.sellSharePct}%"></span></div>
@@ -1105,6 +1116,9 @@ function updateTrades(payload){
  }
 }
 function updateBook(r){
+ if(r&&!freshBook(r))r=null;
+ if(r&&activeBook&&Date.parse(r.fetchedAt)<Date.parse(activeBook.fetchedAt))return;
+ if(!freshBook(activeBook))bookEma={key:null,value:null,samples:0};
  const inst=terminal?.instrument??selected;
  const bookKey=inst?`${inst.venue}:${inst.symbol}`:null;
  if(!r){

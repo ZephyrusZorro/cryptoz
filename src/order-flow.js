@@ -44,21 +44,27 @@ export function normalizeTrade(raw, venue) {
   return null;
 }
 
-function formatSpanLabel(spanSec) {
-  if (!Number.isFinite(spanSec) || spanSec <= 2) return 'Live prints';
-  if (spanSec < 90) return `Last ${Math.max(1, Math.round(spanSec))}s`;
-  if (spanSec < 3600) return `Last ${Math.round(spanSec / 60)}m`;
-  return `Last ${(spanSec / 3600).toFixed(1)}h`;
-}
+// The recent print list is presentation-only. Flow always uses exchange event time.
+const WINDOW_MS = 60_000;
+const MAX_AGE_MS = 12_000;
+const validPrint = t => t && Number.isFinite(t.price) && t.price > 0 &&
+  Number.isFinite(t.qty) && t.qty > 0 && Number.isFinite(t.price * t.qty) &&
+  (t.side === 'buy' || t.side === 'sell') && Number.isFinite(t.time);
 
-export function analyzeTradeFlow(trades, { nowMs = Date.now(), preferredWindowSec = 60, minPreferredCount = 14 } = {}) {
-  const valid = (Array.isArray(trades) ? trades : [])
-    .filter(t => t && Number.isFinite(t.price) && t.price > 0 && Number.isFinite(t.qty) && t.qty > 0 && (t.side === 'buy' || t.side === 'sell') && Number.isFinite(t.time))
-    .sort((a, b) => a.time - b.time);
-
-  if (!valid.length) {
+export function analyzeTradeFlow(trades, { nowMs = Date.now(), preferredWindowSec = 60,
+  coveredFrom = Infinity, incomplete = false } = {}) {
+  const cutoff = nowMs - preferredWindowSec * 1000;
+  const sample = [];
+  for (const t of Array.isArray(trades) ? trades : []) {
+    if (!validPrint(t) || t.time > nowMs) continue;
+    coveredFrom = Math.min(coveredFrom, t.time);
+    if (t.time > cutoff) sample.push(t);
+  }
+  sample.sort((a,b) => a.time - b.time);
+  const complete = !incomplete && coveredFrom <= cutoff;
+  if (!sample.length || nowMs - sample.at(-1).time > MAX_AGE_MS) {
     return {
-      ready: false,
+      ready: false, complete: false,
       tradeCount: 0,
       buyCount: 0,
       sellCount: 0,
@@ -83,15 +89,10 @@ export function analyzeTradeFlow(trades, { nowMs = Date.now(), preferredWindowSe
     };
   }
 
-  const latestTime = Math.max(valid.at(-1).time, nowMs - 30_000);
-  const cutoff = latestTime - preferredWindowSec * 1000;
-  const inWindow = valid.filter(t => t.time >= cutoff);
-  const sample = inWindow.length >= minPreferredCount ? inWindow : valid.slice(-80);
-
   let buyNotional = 0, sellNotional = 0, buyQty = 0, sellQty = 0, buyCount = 0, sellCount = 0;
   const notionals = [];
   for (const t of sample) {
-    const q = Number.isFinite(t.quoteQty) ? t.quoteQty : t.price * t.qty;
+    const q = t.price * t.qty;
     notionals.push(q);
     if (t.side === 'buy') {
       buyNotional += q;
@@ -114,7 +115,7 @@ export function analyzeTradeFlow(trades, { nowMs = Date.now(), preferredWindowSe
   const whaleThreshold = Math.max(10_000, medianNotional * 6);
   let whaleBuys = 0, whaleSells = 0, whaleNetQuote = 0;
   for (const t of sample) {
-    const q = Number.isFinite(t.quoteQty) ? t.quoteQty : t.price * t.qty;
+    const q = t.price * t.qty;
     if (q >= whaleThreshold) {
       if (t.side === 'buy') { whaleBuys++; whaleNetQuote += q; }
       else { whaleSells++; whaleNetQuote -= q; }
@@ -123,10 +124,9 @@ export function analyzeTradeFlow(trades, { nowMs = Date.now(), preferredWindowSe
 
   const spanMs = Math.max(1000, sample.at(-1).time - sample[0].time);
   const spanSec = spanMs / 1000;
-  const tradesPerMin = sample.length >= 2 ? (sample.length / spanSec) * 60 : null;
-  const windowLabel = inWindow.length >= minPreferredCount
-    ? `Last ${preferredWindowSec}s`
-    : formatSpanLabel(spanSec);
+  const tradesPerMin = complete ? sample.length * 60 / preferredWindowSec : null;
+  const windowLabel = complete ? `Last ${preferredWindowSec}s` :
+    `Partial · ${Math.floor(spanSec)}s observed`;
 
   let verdict;
   if (sample.length < 4) {
@@ -143,13 +143,13 @@ export function analyzeTradeFlow(trades, { nowMs = Date.now(), preferredWindowSe
     verdict = { label: 'Balanced two-way flow', tone: 'neutral', summary: `Active market buying (${buySharePct}%) and selling (${sellSharePct}%) are closely matched with no dominant aggressor.` };
   }
 
-  const recent = valid.slice(-24).reverse().map(t => {
-    const q = Number.isFinite(t.quoteQty) ? t.quoteQty : t.price * t.qty;
+  const recent = sample.slice(-24).reverse().map(t => {
+    const q = t.price * t.qty;
     return { ...t, quoteQty: q, isWhale: q >= whaleThreshold };
   });
 
   return {
-    ready: true,
+    ready: true, complete,
     tradeCount: sample.length,
     buyCount,
     sellCount,
@@ -174,69 +174,100 @@ export function analyzeTradeFlow(trades, { nowMs = Date.now(), preferredWindowSe
   };
 }
 
-export function createOrderFlowTracker({ maxTrades = 220 } = {}) {
-  let key = null;
-  let trades = [];
-  let seen = new Set();
-  let meta = { provider: null, mode: 'idle', fetchedAt: null };
 
+export function createOrderFlowTracker({ maxTrades = 100_000 } = {}) {
+  let key, meta, oldest, truncatedAt, first, latestLive;
+  const byId = new Map();
+  // Do not scan or sort the entire tape on every incoming WebSocket event.
+  // Compact periodically and on snapshots. Keep a predecessor to detect gaps.
   function reset(nextKey = null) {
     key = nextKey;
-    trades = [];
-    seen = new Set();
+    byId.clear();
+    oldest = Infinity;
+    truncatedAt = first = latestLive = -Infinity;
     meta = { provider: null, mode: 'idle', fetchedAt: null };
   }
-
-  function pushUnique(list) {
-    let added = 0;
-    for (const t of list) {
-      if (!t?.id || seen.has(t.id)) continue;
-      seen.add(t.id);
-      trades.push(t);
-      added++;
+  reset();
+  function compact(cutoff) {
+    let predecessor = null;
+    for (const t of byId.values()) {
+      if (t.time > cutoff) continue;
+      if (!predecessor || predecessor.time < t.time ||
+        (predecessor.time === t.time && Number(t.id) > Number(predecessor.id))) predecessor = t;
+      byId.delete(t.id);
     }
-    if (added > 0) {
-      trades.sort((a, b) => a.time - b.time);
-      if (trades.length > maxTrades) {
-        const drop = trades.length - maxTrades;
-        const removed = trades.splice(0, drop);
-        for (const r of removed) seen.delete(r.id);
+    if (predecessor) byId.set(predecessor.id, predecessor);
+    if (byId.size > maxTrades) {
+      const ordered = [...byId.values()].sort((a,b) => a.time - b.time);
+      for (const t of ordered.slice(0, ordered.length - Math.floor(maxTrades * 0.9))) {
+        byId.delete(t.id);
+        truncatedAt = Math.max(truncatedAt, t.time);
       }
     }
-    return added;
+    first = cutoff;
   }
-
+  function add(t) {
+    if (!validPrint(t) || !t.id || t.time > Date.now() + 5000 || byId.has(t.id)) return false;
+    oldest = Math.min(oldest, t.time);
+    byId.set(t.id, t);
+    if (byId.size > maxTrades || t.time - WINDOW_MS > first + 5000) compact(t.time - WINDOW_MS);
+    return true;
+  }
   return {
     get key() { return key; },
     get meta() { return meta; },
     reset,
     ingestBatch(list, { nextKey, provider, cache, fetchedAt } = {}) {
       if (nextKey && nextKey !== key) reset(nextKey);
-      pushUnique(Array.isArray(list) ? list : []);
-      meta = {
-        provider: provider ?? meta.provider,
-        mode: meta.mode === 'live' ? 'live' : (cache === 'stale' ? 'stale' : 'snapshot'),
-        fetchedAt: fetchedAt ?? new Date().toISOString(),
-      };
+      if (cache === 'stale' || !Array.isArray(list)) return;
+      for (const t of list) add(t);
+      if (meta.mode !== 'live') meta = { provider, mode: 'snapshot', fetchedAt: fetchedAt ?? new Date().toISOString() };
     },
     ingestLive(trade, { nextKey, provider, fetchedAt } = {}) {
-      if (!trade) return false;
       if (nextKey && nextKey !== key) reset(nextKey);
-      const added = pushUnique([trade]);
-      meta = {
-        provider: provider ?? meta.provider,
-        mode: 'live',
-        fetchedAt: fetchedAt ?? new Date().toISOString(),
-      };
-      return added > 0;
+      if (!add(trade)) return false;
+      latestLive = Math.max(latestLive, trade.time);
+      meta = { provider: provider ?? meta.provider, mode: 'live', fetchedAt: fetchedAt ?? new Date().toISOString() };
+      return true;
     },
     snapshot(nowMs = Date.now()) {
-      return {
-        ...analyzeTradeFlow(trades, { nowMs }),
-        meta: { ...meta },
-      };
+      const cutoff = nowMs - WINDOW_MS;
+      compact(cutoff);
+      const prints = [...byId.values()].filter(t => t.time <= nowMs);
+      let gap = false;
+      if (/^(binance|coinbase):/.test(key ?? '') && prints.length > 1) {
+        let min = Infinity, max = -Infinity;
+        for (const t of prints) {
+          const n = Number(t.id);
+          if (!Number.isSafeInteger(n)) { min = NaN; break; }
+          min = Math.min(min,n);
+          max = Math.max(max,n);
+        }
+        gap = Number.isFinite(min) && max - min + 1 !== prints.length;
+      }
+      const incomplete = gap || truncatedAt > cutoff;
+      const flow = analyzeTradeFlow(prints, { nowMs, coveredFrom: oldest, incomplete });
+      const mode = !flow.ready ? 'idle' : nowMs - latestLive <= MAX_AGE_MS ? 'live' : 'snapshot';
+      if (gap || truncatedAt > cutoff) {
+        flow.verdict = { label: 'Incomplete tape', tone: 'neutral', summary: 'Waiting for a continuous minute of trades.' };
+        flow.windowLabel = 'Incomplete minute';
+      }
+      return { ...flow, gap, meta: { ...meta, mode } };
     },
   };
+}
+
+// Keep stale or crossed quotes out of both the depth panel and chart calculations.
+export function freshBook(snapshot, now = Date.now()) {
+  const age = now - Date.parse(snapshot?.fetchedAt);
+  const ttl = snapshot?.cache === 'live' ? 5000 : 15000;
+  if (snapshot?.cache === 'stale' || !Number.isFinite(age) || age < -2000 || age > ttl) return null;
+  const {bids, asks} = snapshot.data ?? {};
+  const ordered = (levels, sign) => Array.isArray(levels) && levels.length &&
+    levels.every((row,i) => Number.isFinite(row?.[0]) && row[0] > 0 &&
+      Number.isFinite(row[1]) && row[1] > 0 && (!i || sign * (row[0] - levels[i-1][0]) > 0));
+  if (!ordered(bids,-1) || !ordered(asks,1) || bids[0][0] >= asks[0][0]) return null;
+  return snapshot.data;
 }
 
 export function summarizeBookWalls(book, depth = 20) {
