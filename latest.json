@@ -1,0 +1,130 @@
+{
+  "schema": 1,
+  "generatedAt": 1798707532,
+  "asOf": 1798704000,
+  "records": 1,
+  "derivativeRecords": 1,
+  "markets": [
+    {
+      "venue": "binance",
+      "symbol": "BTCUSDT",
+      "latest": {
+        "venue": "binance",
+        "symbol": "BTCUSDT",
+        "interval": "1h",
+        "version": "adaptive-v6.3",
+        "horizon": 5,
+        "asOf": 1798704000,
+        "targetCloseAt": 1798722000,
+        "originClose": 51264.68,
+        "probabilityUp": 0.5308183786397374,
+        "direction": "wait",
+        "sampleStart": 1795251600,
+        "baselineProbabilityUp": 0.4859335038363171,
+        "benchmarkId": "even",
+        "benchmarkProbabilityUp": 0.5,
+        "shadowProbabilityUp": 0.5,
+        "issuedAt": 1798707532,
+        "candidate": {
+          "version": "mtf-regime-v1",
+          "regime": "volatile",
+          "labels": 172,
+          "peers": 24,
+          "trainedThrough": 1798700400,
+          "fourHourClose": 1798704000,
+          "dayClose": 1798675200,
+          "probabilityUp": 0.4937723671858193
+        },
+        "repaired": []
+      },
+      "total": 1,
+      "overdue": 0,
+      "pending": 1,
+      "settled": 0,
+      "missingHours": 0,
+      "samples": 0,
+      "brier": null,
+      "baseline": null,
+      "shadow": null,
+      "calls": 0,
+      "correct": 0,
+      "comparison": {
+        "version": "mtf-regime-v1",
+        "count": 0,
+        "challenger": null,
+        "incumbent": null,
+        "reference": null,
+        "recent": null,
+        "state": "collecting",
+        "drift": false
+      }
+    },
+    {
+      "venue": "coinbase",
+      "symbol": "BTC-USD",
+      "latest": null,
+      "total": 0,
+      "overdue": 0,
+      "pending": 0,
+      "settled": 0,
+      "missingHours": 0,
+      "samples": 0,
+      "brier": null,
+      "baseline": null,
+      "shadow": null,
+      "calls": 0,
+      "correct": 0,
+      "comparison": {
+        "version": "mtf-regime-v1",
+        "count": 0,
+        "challenger": null,
+        "incumbent": null,
+        "reference": null,
+        "recent": null,
+        "state": "collecting",
+        "drift": false
+      }
+    }
+  ],
+  "derivatives": {
+    "asOf": 1798704000,
+    "tickers": [
+      {
+        "venue": "deribit",
+        "contract": "BTC-PERPETUAL",
+        "time": 1798707510839,
+        "mark": 50982.91,
+        "oiUsd": 592192050,
+        "fundingHours": 8,
+        "fundingPct": 0.015851,
+        "basisPct": 0.04438750250441714,
+        "previousAt": null,
+        "oiChange24hPct": null,
+        "fundingChangePp": null
+      },
+      {
+        "venue": "kraken",
+        "contract": "PF_XBTUSD",
+        "time": 1798707510863,
+        "mark": 50957.37492519791,
+        "oiUsd": 121555240.67633986,
+        "fundingHours": 1,
+        "fundingPct": 0.0008291045833333,
+        "basisPct": 0.006427206442483069,
+        "previousAt": null,
+        "oiChange24hPct": null,
+        "fundingChangePp": null
+      }
+    ],
+    "liquidations": {
+      "venue": "deribit",
+      "contract": "BTC-PERPETUAL",
+      "start": 1798700400000,
+      "end": 1798704000000,
+      "complete": true,
+      "observed": 45918,
+      "count": 0,
+      "usd": 0
+    }
+  }
+}
