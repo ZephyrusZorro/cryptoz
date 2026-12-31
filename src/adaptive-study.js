@@ -1,8 +1,10 @@
+import { netSpotReturn, replaySpotPath, riskAudit } from './forecast-risk.js';
+export { netSpotReturn };
 import { atr, normalizeCandles, sma } from './analytics.js';
 import { INTERVALS, validInstrument } from './preferences.js';
 import { FORECAST_MAX_CANDLES, validForecastHorizon } from './forecast-settings.js';
 
-export const FORECAST_VERSION = 'adaptive-v6.1';
+export const FORECAST_VERSION = 'adaptive-v6.2';
 export const FORECAST_HORIZON = 5;
 export const FORECAST_HORIZONS = Object.freeze([FORECAST_HORIZON, 12, 24]);
 export const MIN_HOLDOUT_ORIGINS = 50;
@@ -795,11 +797,6 @@ function probabilityConsistentCorridor({ currentClose, probabilityUp, analogs, s
 }
 
 // Default spot paper-trading costs. Entry is the next open, exit the horizon close.
-export function netSpotReturn(entry, exit, feeBps = 10, slipBps = 5) {
-  const f = feeBps / 10000, s = slipBps / 10000;
-  return 100 * (exit * (1 - s) * (1 - f) / (entry * (1 + s) * (1 + f)) - 1);
-}
-
 function spotEvidence(origins, probabilityUp, corridor) {
   const band = bandFor(probabilityUp);
   const matches = origins.filter(row => bandFor(row.modelProbability) === band);
@@ -951,12 +948,15 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
     const band = calibrationBand(i, rawProbability);
     const modelProbability = calibratedScore(band, rawProbability);
     const actualReturn = rows[i + horizon].close / rows[i].close - 1;
+    const state = marketRegime(rows.slice(i - 63, i + 1), horizon, features[i]);
     addToBand(scoredBands, modelProbability, labels[i]);
     cases.push({
       ...record, trainingCount: count, calibrationCount: band.count,
       actualReturn: Number.isFinite(actualReturn) ? actualReturn : null,
       modelProbability, calibrated: modelProbability !== rawProbability,
       baselineProbability, recentBaselineProbability, momentumBaselineProbability, evenProbability: 0.5,
+      structure: state?.structure, volatility: state?.volatility, atr: state?.atr,
+      scoreBand: bandFor(modelProbability), path: replaySpotPath(rows, i, horizon, state?.atr),
       netLongPct: netSpotReturn(rows[i + 1].open, rows[i + horizon].close),
     });
   }
@@ -978,6 +978,7 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
     calibratedOrigins: origins.filter(row => row.calibrated).length,
   };
 
+  result.risk = riskAudit(origins, result.regime, bandFor(probabilityUp), MIN_RELIABILITY_CASES);
   const attachProjection = verifiedCall => {
     result.projection = buildProjection({
       currentClose: rows[query].close, probabilityUp, verifiedCall, fitted,
@@ -1002,6 +1003,8 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
   if (direction === 'not-higher' && !(result.projection?.corridor?.expectedReturnPct < 0)) {
     return abstain('The probability and projected price move disagree.');
   }
+  if (result.risk.marketIssue) return abstain(result.risk.marketIssue);
+  if (direction === 'up' && result.risk.spotIssue) return abstain(result.risk.spotIssue);
   attachProjection(true);
   const benchmarkId = result.evidence.strongestBaseline.id;
   const benchmarkField = BENCHMARKS.find(item => item.id === benchmarkId).field;
