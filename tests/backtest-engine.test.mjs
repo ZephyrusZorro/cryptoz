@@ -125,3 +125,43 @@ test('parses imported CSV & JSON OHLCV datasets and validates imported strategy 
   assert.throws(() => parseOHLCVImport('not,enough,rows\n1,2,3'), /at least 30/i);
   assert.throws(() => validateStrategyImport('{}'), /entry rule/i);
 });
+
+const holdStrategy = {
+  direction:'long', sizingMode:'pct_equity', sizingValue:100,
+  entryRules:[{left:{type:'close'},op:'>',right:{type:'const',value:0}}],
+  exitRules:[{left:{type:'close'},op:'<',right:{type:'const',value:0}}],
+  stopLossMode:'off',takeProfitMode:'off',trailingMode:'off',
+  feeBps:0,slippageBps:0,splitPct:50,maxHoldBars:0,
+};
+
+test('split portfolios settle separately and a boundary jump never leaks into the later return',()=>{
+  const bars=Array.from({length:120},(_,i)=>{
+    const price=i<69?100:200;
+    return {time:start+i*step,open:price,high:price,low:price,close:price,volume:50};
+  });
+  const res=runOpenBacktest(bars,holdStrategy,{interval:'1h'});
+  assert.equal(res.totalReturnPct,100);
+  const {inSample,outOfSample,splitTime}=res.walkForward;
+  assert.equal(splitTime,bars[69].time);
+  assert.equal(inSample.bars+outOfSample.bars,res.sampleBars);
+  for(const window of [inSample,outOfSample]){
+    assert.equal(window.totalReturnPct,0);
+    assert.equal(window.tradesCount,1);
+    assert.equal(window.expectancy,0);
+  }
+  const charged=runOpenBacktest(bars,{...holdStrategy,feeBps:10,slippageBps:5},{interval:'1h'});
+  for(const window of [charged.walkForward.inSample,charged.walkForward.outOfSample]){
+    assert.ok(window.totalReturnPct < 0);
+    assert.ok(Math.abs(window.finalEquity-10000-window.expectancy)<1e-8);
+  }
+});
+
+test('a gap through the take-profit precedes an intrabar stop, with no better-than-limit fill',()=>{
+  const bars=Array.from({length:80},(_,i)=>({time:start+i*step,open:100,high:101,low:99,close:100,volume:50}));
+  const cfg={...holdStrategy,stopLossMode:'pct',stopLossValue:5,takeProfitMode:'pct',takeProfitValue:5};
+  bars[18]={...bars[18],open:110,high:111,low:90,close:97};
+  const run=()=>runOpenBacktest(bars,cfg,{interval:'1h'}).trades[0];
+  assert.equal(run().exitPrice,105);
+  bars[18].open=100;
+  assert.equal(run().exitPrice,95);
+});

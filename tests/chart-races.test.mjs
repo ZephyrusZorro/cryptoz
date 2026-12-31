@@ -19,5 +19,43 @@ test('older kline events cannot reverse the currently forming candle',()=>{
 });
 
 test('loading another instrument resets stream freshness before REST recovery',async()=>{
- const chart=make();chart.lastStream=Date.now();chart.fetch=async()=>{throw Error('no history');};chart.host={innerHTML:''};await chart.load({venue:'coinbase',symbol:'ETH-USD',base:'ETH',quote:'USD'});assert.equal(chart.freshStream(),false);chart.dispose();
+ const original=globalThis.WebSocket;
+ globalThis.WebSocket=class{close(){}};
+ const chart=make();
+ try{
+  chart.lastStream=Date.now();
+  let requests=0;
+  chart.fetch=async()=>{
+   assert.equal(chart.freshStream(),false);
+   requests++;
+   throw Object.assign(Error('no history'),{status:404});
+  };
+  await chart.load({venue:'coinbase',symbol:'ETH-USD',base:'ETH',quote:'USD'});
+  assert.equal(requests,1);
+  assert.equal(chart.freshStream(),false);
+ }finally{chart.dispose();globalThis.WebSocket=original;}
+});
+
+test('a live quote arriving during a failed history load leaves no fresh stream or book',async()=>{
+ const original=globalThis.WebSocket;
+ globalThis.WebSocket=class{close(){}};
+ const books=[],quotes=[];
+ const chart=make({onQuote:q=>quotes.push(q),onBook:b=>books.push(b)});
+ try{
+  chart.fetch=async()=>{
+   chart.lastStream=chart.lastTradeAt=chart.lastBookAt=Date.now();
+   chart.quote={price:105};
+   chart.onQuote(chart.quote);
+   chart.onBook({cache:'live'});
+   throw Object.assign(Error('no history'),{status:404});
+  };
+  await chart.load();
+  assert.ok(quotes.some(q=>q?.price===105));
+  assert.equal(chart.socket,null);
+  assert.equal(chart.freshStream(),false);
+  assert.equal(chart.lastTradeAt,0);
+  assert.equal(chart.lastBookAt,0);
+  assert.equal(books.at(-1),null);
+  assert.equal(quotes.at(-1),null);
+ }finally{chart.dispose();globalThis.WebSocket=original;}
 });
