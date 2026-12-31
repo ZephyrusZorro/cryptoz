@@ -92,7 +92,7 @@ export function scoreSeries(records, market, now, candidateVersion) {
   const loss = (r,p) => (p-Number(r.targetClose > r.originClose))**2;
   const brier = (a,field) => mean(a.map(r => loss(r,r[field])));
   const matched = sample.filter(r => r.candidate && r.candidate.version === candidateVersion);
-  const advantages = matched.map(r => Math.min(1,loss(r,r.probabilityUp))-loss(r,r.candidate.probabilityUp));
+  const advantages = matched.map(r => loss(r,r.probabilityUp)-loss(r,r.candidate.probabilityUp));
   const avg = mean(advantages);
   const se = advantages.length > 1 ? Math.sqrt(mean(advantages.map(x => (x-avg)**2))/(advantages.length-1)) : null;
   const challenger = mean(matched.map(r => loss(r,r.candidate.probabilityUp)));

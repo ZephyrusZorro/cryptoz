@@ -34,6 +34,8 @@ for (const [i,market] of MARKETS.entries()) {
     continue;
   }
   const bars = spot[i].value;
+  const repaired = bars.filter(x=>x.source==='4x15m').map(x=>x.time);
+  if (repaired.length) console.log('Complete 15m rollups',repaired);
   const settled = store.settle(market,bars,Math.floor(Date.now()/1000));
   const forecast = issue(market,bars,Math.floor(Date.now()/1000),fitRegime);
   if (!forecast) {
@@ -45,7 +47,7 @@ for (const [i,market] of MARKETS.entries()) {
   }
   const issuedAt = Math.floor(Date.now()/1000);
   if (issuedAt >= end+3600) throw Error('Hour changed during collection. Retry on a fresh window.');
-  const added = store.record({...forecast,issuedAt});
+  const added = store.record({...forecast,issuedAt,repaired});
   covered++;
   console.info(market.symbol,added ? 'recorded' : 'already recorded',forecast.asOf,'settled',settled);
 }
@@ -73,7 +75,7 @@ store.close();
 const report = ['## BTC hourly research', new Date(end*1000).toISOString(),
   ...markets.map(m => m.symbol+' · '+m.total+' issued · '+m.samples+' independent outcomes · '+m.overdue+' overdue · '+m.missingHours+' missing hours · '+m.comparison.state+(m.comparison.drift?' · drift flagged':'')),
   'Perpetuals · '+(perp.tickers.map(t=>t.venue).join(', ') || 'unavailable'),
-  'Deribit liquidation coverage · '+(perp.liquidations ? (perp.liquidations.complete ? 'complete' : 'partial') : 'unavailable')
+  'Deribit liquidation coverage · '+(perp.liquidations?.observed ?? 0)+' published trades · '+(perp.liquidations ? (perp.liquidations.complete ? 'complete' : 'partial') : 'unavailable')
 ].join('\n\n');
 console.log(report);
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY,report+'\n');

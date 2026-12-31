@@ -42,6 +42,21 @@ export async function candles(market,end,get=requestJson) {
       if (time*1000 >= from && time*1000 < to) rows.push({time,low,high,open,close,volume});
     }
   }
+  // Repair only from a complete, validated hour on this exact spot market.
+  const seen = new Set(rows.map(b => b.time));
+  const missing = Array.from({length:960},(_,i)=>end-(i+1)*3600).filter(t=>!seen.has(t));
+  if (missing.length <= 4) for (const time of missing) {
+    try {
+      const q = new URLSearchParams({granularity:'900',start:new Date(time*1000).toISOString(),
+        end:new Date(time*1000+HOUR).toISOString()});
+      const data = await get('https://api.exchange.coinbase.com/products/BTC-USD/candles?'+q);
+      const parts = data.filter(x=>x[0]>=time && x[0]<time+3600).sort((a,b)=>a[0]-b[0]);
+      if (parts.length!==4 || parts.some(([t,l,h,o,c,v],i)=>t!==time+i*900 || ![l,h,o,c].every(positive)
+        || !Number.isFinite(v) || v<0 || l>Math.min(o,c) || h<Math.max(o,c))) continue;
+      rows.push({time,open:parts[0][3],close:parts[3][4],high:Math.max(...parts.map(x=>x[2])),
+        low:Math.min(...parts.map(x=>x[1])),volume:parts.reduce((s,x)=>s+x[5],0),source:'4x15m'});
+    } catch { /* Leave this gap open. Other confirmed targets may still settle. */ }
+  }
   return rows;
 }
 
@@ -60,7 +75,7 @@ export function ticker(venue,data,now) {
     fundingHours:deribit ? 8 : 1, fundingPct:rate*100, basisPct:(mark/index-1)*100};
 }
 
-// Split dense time ranges instead of advancing past a partially read millisecond.
+// Repeat the boundary millisecond on each ascending page and deduplicate by trade ID.
 // Count each trade once even when both maker and taker were liquidated.
 export async function liquidationWindow(end,get=requestJson,limit=63) {
   const start = end-HOUR;
@@ -84,9 +99,12 @@ export async function liquidationWindow(end,get=requestJson,limit=63) {
     }
     if (!result.has_more) return;
     if (lo === hi) { complete = false; return; }
-    const mid = Math.floor((lo+hi)/2);
-    await visit(lo,mid);
-    await visit(mid+1,hi);
+    const last = result.trades.at(-1)?.timestamp;
+    if (!last || last<=lo || result.trades.some((t,i)=>i && t.timestamp<result.trades[i-1].timestamp)) {
+      complete = false;
+      return;
+    }
+    await visit(last,hi);
   }
   await visit(start,end-1);
   if (!trades.size) return null;
