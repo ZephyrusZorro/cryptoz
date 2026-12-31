@@ -5,7 +5,7 @@ import { FORECAST_VERSION, shadowEstimate, evaluateAdaptiveStudy } from '../src/
 import { createForecastLedger, FORECAST_STORAGE_KEY, summarizeForecasts, summarizeObservations } from '../src/forecast-ledger.js';
 import { createCloseTracker, freshClose, matchesStudy } from '../src/forward-tracking.js';
 import { forecastJournal, forecastPanel } from '../src/decision-views.js';
-import { freshBook, normalizeTrade } from '../src/order-flow.js';
+import { bookObservation, freshBook, normalizeTrade } from '../src/order-flow.js';
 
 const inst = { venue:'binance', symbol:'BTCUSDT', base:'BTC', quote:'USDT' };
 const step = 3600, start = 1700028000;
@@ -40,6 +40,7 @@ test('a non-directional estimate is persisted, settled once and kept out of veri
   assert.equal(summarizeForecasts(rows).settled,0);
   const html=forecastJournal(rows);
   assert.match(html,/Research only/);
+  assert.match(html,/1 estimate · 1 without a signal/);
   assert.doesNotMatch(html,/Flat or lower/);
   assert.match(html,/0.24010/);
 });
@@ -155,7 +156,7 @@ test('a new candle, price revision, stale feed or archive invalidates an in-flig
   assert.equal(valid(),false);
 });
 
-test('only a new book sequence and fresh trades for the active subscription enter the chart', () => {
+test('order book rejects reversed updates and trades must match the active subscription', () => {
   const original=globalThis.WebSocket, books=[], trades=[];
   globalThis.WebSocket=class{close(){}};
   const chart=new TerminalChart({host:{},workspace:{drawings:{}},save(){},onSummary(){},onQuote(){},
@@ -168,7 +169,7 @@ test('only a new book sequence and fresh trades for the active subscription ente
     emit(book,'ethusdt@depth20');
     assert.equal(books.length,0);
     for(const lastUpdateId of [5,5,4,6])emit({...book,lastUpdateId},'btcusdt@depth20');
-    assert.deepEqual(books.map(b=>b.data.sequence),[5,6]);
+    assert.deepEqual(books.map(b=>b.data.sequence),[5,5,6]);
     const t={e:'aggTrade',s:'BTCUSDT',T:Date.now(),a:91,p:'100',q:'1',m:true};
     for(const change of [{s:'ETHUSDT'},{T:Date.now()-30000},{T:Date.now()+30000},{}]){
       emit({...t,...change},'btcusdt@aggTrade');
@@ -177,4 +178,19 @@ test('only a new book sequence and fresh trades for the active subscription ente
     assert.equal(normalizeTrade({...t,p:1e300,q:1e300},'binance'),null);
     assert.equal(freshBook({data:{...book,bids:[[100,1e308]]},fetchedAt:new Date().toISOString()}),null);
   }finally{chart.dispose();globalThis.WebSocket=original;}
+});
+
+test('a repeated depth sequence renews freshness without changing the sample count', () => {
+  const data={sequence:5,bids:[[100,2]],asks:[[101,1]],smoothedSamples:7,smoothedImbalance:0.15};
+  const previous={cache:'live',data,fetchedAt:new Date(10000).toISOString()};
+  const next={cache:'live',data:{sequence:5,bids:[[100,2]],asks:[[101,1]]},fetchedAt:new Date(11000).toISOString()};
+  const heartbeat=bookObservation(previous,next);
+  assert.equal(heartbeat.data,previous.data);
+  assert.equal(heartbeat.fetchedAt,next.fetchedAt);
+  assert.equal(heartbeat.data.smoothedSamples,7);
+  assert.equal(freshBook(heartbeat,15700),previous.data);
+  assert.equal(bookObservation(previous,{...next,data:{...next.data,bids:[[100,4]]}}),previous);
+  assert.equal(bookObservation(heartbeat,previous),heartbeat);
+  const changed={...next,data:{...next.data,sequence:6}};
+  assert.equal(bookObservation(previous,changed),changed);
 });
