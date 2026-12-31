@@ -1,3 +1,4 @@
+import { createDepthSync } from './depth-sync.js';
 import {serializeCSV,capturePNG,downloadBlob} from './exports.js';
 import {pricePrecision} from './numbers.js';
 import {axisPriceFormat,displayPrice} from './currency.js';
@@ -519,7 +520,7 @@ export class TerminalChart {
  }
  connect(gen,{reconcileOnOpen=true}={}){
   if(this.disposed||gen!==this.generation)return;const {venue,symbol}=this.instrument;
-  const streams=`${symbol.toLowerCase()}@kline_${this.interval}/${symbol.toLowerCase()}@ticker${this.deskMode==='pro'?'/'+symbol.toLowerCase()+'@depth20/'+symbol.toLowerCase()+'@aggTrade':''}`;
+  const streams=`${symbol.toLowerCase()}@kline_${this.interval}/${symbol.toLowerCase()}@ticker${this.deskMode==='pro'?'/'+symbol.toLowerCase()+'@depth20/'+symbol.toLowerCase()+'@depth@100ms/'+symbol.toLowerCase()+'@aggTrade':''}`;
   const subscribed=new Set(streams.split('/'));
   const binanceHosts=['wss://data-stream.binance.vision/stream?streams=','wss://stream.binance.com:9443/stream?streams='];
   const endpoint=venue==='binance'?binanceHosts[(this.wsEndpointIdx??0)%binanceHosts.length]+streams:'wss://ws-feed.exchange.coinbase.com';
@@ -534,6 +535,34 @@ export class TerminalChart {
   this.socket=socket;
   this.lastSocketFrame=Date.now();
   const current=()=>gen===this.generation&&!this.disposed&&socket===this.socket;
+  const depth=venue==='binance'&&this.deskMode==='pro'?createDepthSync(symbol):null;
+  let syncing=false,retryAt=0,usingDiff=false;
+  const publish=book=>{
+   if(!current()||!book||book.sequence<(this.bookSequence??0))return;
+   if(book.invalid){
+    if(usingDiff){this.onBook(null);this.lastBookAt=0;usingDiff=false;}
+    return;
+   }
+   usingDiff=!!book.reconstructed;
+   this.bookSequence=book.sequence;
+   this.lastBookAt=Date.now();
+   this.lastSocketFrame=this.lastBookAt;
+   this.onBook({data:book,provider:'Binance WebSocket',cache:'live',fetchedAt:new Date().toISOString()});
+  };
+  const snapshot=async()=>{
+   if(!depth?.waiting||syncing||Date.now()<retryAt)return;
+   syncing=true;retryAt=Date.now()+15000;
+   const controller=this.depthRequest=new AbortController();
+   const timer=setTimeout(()=>controller.abort(),4500);
+   try{
+    const response=await fetch('https://data-api.binance.vision/api/v3/depth?limit=500&symbol='+encodeURIComponent(symbol),
+     {signal:controller.signal,cache:'no-store',redirect:'error'});
+    if(!response.ok)return;
+    const data=await response.json();
+    if(current()&&!controller.signal.aborted)publish(depth.seed(data));
+   }catch{/* The independent depth20 stream remains available. */}
+   finally{clearTimeout(timer);syncing=false;if(this.depthRequest===controller)this.depthRequest=null;}
+  };
   socket.onopen=()=>{
    if(!current())return;
    if(venue==='coinbase'){
@@ -549,16 +578,19 @@ export class TerminalChart {
     const frame=JSON.parse(event.data);
     if(venue==='binance'&&frame?.stream!==undefined&&!subscribed.has(frame.stream))return;
     message=frame?.data??frame;
+    if(venue==='binance'&&frame?.stream!==undefined){
+     if(message?.lastUpdateId!==undefined&&frame.stream!==symbol.toLowerCase()+'@depth20')return;
+     if(message?.e==='depthUpdate'&&frame.stream!==symbol.toLowerCase()+'@depth@100ms')return;
+    }
    }catch{return;}
    if(!message)return;
+   if(depth&&message.e==='depthUpdate'&&message.s===symbol){
+    publish(depth.push(message));
+    if(depth.waiting)void snapshot();
+    return;
+   }
    if(message.lastUpdateId!==undefined){
-    const book=parsePartialBook(message);
-    // An unchanged snapshot confirms freshness. The book reducer reuses the prior EMA.
-    if(venue!=='binance'||!book||book.sequence<(this.bookSequence??0))return;
-    this.bookSequence=book.sequence;
-    this.lastBookAt=Date.now();
-    this.lastSocketFrame=this.lastBookAt;
-    this.onBook({data:book,provider:'Binance WebSocket',cache:'live',fetchedAt:new Date().toISOString()});
+    if(depth)publish(parsePartialBook(message));
     return;
    }
    if((venue==='binance'&&message.e==='aggTrade'&&message.s===symbol)||(venue==='coinbase'&&(message.type==='match'||message.type==='last_match')&&message.product_id===symbol)){
@@ -622,6 +654,7 @@ export class TerminalChart {
   this.onStatus(this.streamState);
  }
  closeSocket(){
+  this.depthRequest?.abort();this.depthRequest=null;
   const socket=this.socket;
   if(!socket)return;
   this.socket=null;
