@@ -549,8 +549,8 @@ export class TerminalChart {
    if(!message)return;
    if(message.lastUpdateId!==undefined){
     const book=parsePartialBook(message);
-    // Repeated partial snapshots must not refresh the book or weight its EMA twice.
-    if(venue!=='binance'||!book||book.sequence<=(this.bookSequence??0))return;
+    // An unchanged snapshot confirms freshness. The book reducer reuses the prior EMA.
+    if(venue!=='binance'||!book||book.sequence<(this.bookSequence??0))return;
     this.bookSequence=book.sequence;
     this.lastBookAt=Date.now();
     this.lastSocketFrame=this.lastBookAt;

@@ -270,6 +270,21 @@ export function freshBook(snapshot, now = Date.now()) {
   return snapshot.data;
 }
 
+// An unchanged depth snapshot is a heartbeat, not a second liquidity sample.
+// Preserve the already-smoothed values. A conflicting duplicate cannot renew them.
+export function bookObservation(previous, next) {
+  if (!previous || !next || previous === next) return next;
+  const delta = Date.parse(next.fetchedAt) - Date.parse(previous.fetchedAt);
+  if (delta < 0 || (delta === 0 && next.cache !== 'live')) return previous;
+  if (previous.cache !== 'live' || next.cache !== 'live' ||
+      !Number.isSafeInteger(next.data?.sequence) || next.data.sequence !== previous.data?.sequence) return next;
+  for (const side of ['bids', 'asks']) {
+    const a = previous.data[side], b = next.data[side];
+    if (a.length !== b.length || a.some(([p,q], i) => b[i][0] !== p || b[i][1] !== q)) return previous;
+  }
+  return { ...next, data: previous.data };
+}
+
 export function summarizeBookWalls(book, depth = 20) {
   const bids = Array.isArray(book?.bids) ? book.bids.slice(0, depth) : [];
   const asks = Array.isArray(book?.asks) ? book.asks.slice(0, depth) : [];

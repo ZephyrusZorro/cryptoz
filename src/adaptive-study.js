@@ -857,7 +857,7 @@ function buildProjection({ currentClose, probabilityUp, verifiedCall, fitted, dr
   if (corridor) {
     const expStr = `${corridor.expectedReturnPct >= 0 ? '+' : ''}${corridor.expectedReturnPct.toFixed(2)}%`;
     const skewStr = corridor.skewRatio !== null ? ` (upside/downside payoff ratio ${corridor.skewRatio.toFixed(2)}×)` : '';
-    reasons.push(`Probability-weighted expected move over ${horizon} ${interval} bars is ${expStr}${skewStr}, with interquartile corridor ${corridor.bearPct.toFixed(2)}% to ${corridor.bullPct >= 0 ? '+' : ''}${corridor.bullPct.toFixed(2)}%.`);
+    reasons.push(`Probability-weighted expected move over ${horizon} ${interval} ${horizon===1?'bar':'bars'} is ${expStr}${skewStr}, with interquartile corridor ${corridor.bearPct.toFixed(2)}% to ${corridor.bullPct >= 0 ? '+' : ''}${corridor.bullPct.toFixed(2)}%.`);
   }
   if (spot.projectedNetPct !== null) {
     const audit = spot.count
@@ -869,7 +869,7 @@ function buildProjection({ currentClose, probabilityUp, verifiedCall, fitted, dr
     reasons.push(`Regime diagnostics: ${regime.structure.toLowerCase()} structure, ${regime.dynamics.toLowerCase()} dynamics (Hurst tilt ${regime.hurstTilt >= 0 ? '+' : ''}${regime.hurstTilt.toFixed(2)}), ${regime.stretch.toLowerCase()}, and ${regime.volatility.toLowerCase()} volatility (ATR ${regime.atrPct.toFixed(2)}%/bar).`);
   }
   if (analogs) {
-    reasons.push(`Across the ${analogs.count} closest regime-matched past episodes, ${Math.round(analogs.upRate * 100)}% finished higher after ${horizon} ${interval} bars (raw analog median ${analogs.medianReturn >= 0 ? '+' : ''}${(analogs.medianReturn * 100).toFixed(2)}%).`);
+    reasons.push(`Across the ${analogs.count} closest regime-matched past episodes, ${Math.round(analogs.upRate * 100)}% finished higher after ${horizon} ${interval} ${horizon===1?'bar':'bars'} (raw analog median ${analogs.medianReturn >= 0 ? '+' : ''}${(analogs.medianReturn * 100).toFixed(2)}%).`);
   }
   if (evidence) {
     const skillPct = (evidence.brierSkill * 100).toFixed(1);

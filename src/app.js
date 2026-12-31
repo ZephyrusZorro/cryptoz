@@ -13,7 +13,7 @@ import {ANALYST_ASSETS,analystAssetKey} from './analyst-research.js';
 import {computeCandleMetrics,renderAnalystChartCard,renderCoverageMatrix} from './analyst-desk.js';
 import {buildStudyPov} from './study-pov.js';
 import {computeOrderBookImbalance} from './live-reading-engine.js';
-import {createOrderFlowTracker,summarizeBookWalls,freshBook} from './order-flow.js';
+import {createOrderFlowTracker,summarizeBookWalls,freshBook,bookObservation} from './order-flow.js';
 import './paper.css';
 import './decision-desk.css';
 import './workbench.css';
@@ -1182,11 +1182,12 @@ function updateTrades(payload){
 }
 function updateBook(r){
  if(r&&!freshBook(r))r=null;
- if(r&&activeBook&&r!==activeBook){
-  const delta=Date.parse(r.fetchedAt)-Date.parse(activeBook.fetchedAt);
-  if(delta<0||(delta===0&&r.cache!=='live'))return;
- }
  if(!freshBook(activeBook))bookEma={key:null,value:null,samples:0};
+ else if(r&&r!==activeBook){
+  const next=bookObservation(activeBook,r);
+  if(next===activeBook)return;
+  if(next.data===activeBook.data)r=activeBook=next;
+ }
  const inst=terminal?.instrument??selected;
  const bookKey=inst?`${inst.venue}:${inst.symbol}`:null;
  if(!r){
