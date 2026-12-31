@@ -202,7 +202,7 @@ export function forecastPanel(result,{archive=false,recorded=null,superseded=fal
  const quantStrip=proj?.corridor?`<dl class="forecast-quant-strip">
   <div><dt>Expected move</dt><dd class="${tone(proj.corridor.expectedReturnPct)}">${pct(proj.corridor.expectedReturnPct)}</dd></div>
   <div><dt>Payoff skew</dt><dd>${Number.isFinite(proj.corridor.skewRatio)?proj.corridor.skewRatio.toFixed(2)+'× up/dn':'—'}</dd></div>
-  <div><dt>5-expert consensus</dt><dd>${esc(proj.consensus?.agreement??'—')}${proj.consensus?` <small>(${Math.max(proj.consensus.upVotes,proj.consensus.downVotes)}/${proj.consensus.total})</small>`:''}</dd></div>
+  <div><dt>Expert votes</dt><dd>${proj.consensus?`${proj.consensus.upVotes} up · ${proj.consensus.downVotes} down <small>· ${proj.consensus.total-proj.consensus.upVotes-proj.consensus.downVotes} neutral</small>`:'-'}</dd></div>
   <div><dt>Hurst dynamics</dt><dd>${esc(regime?.dynamics??'—')}</dd></div>
  </dl>`:'';
  const projectionCard=proj?`<section class="forecast-projection" aria-label="Learned price projection">
@@ -226,7 +226,7 @@ export function forecastPanel(result,{archive=false,recorded=null,superseded=fal
  </section>`:'';
  const driversSection=drivers.length?`<details class="guide-disclosure" data-disclosure="drivers"><summary>Learned coin drivers (13 factors) &amp; 5-expert ensemble weights</summary>
   <dl class="forecast-drivers">${drivers.slice(0,8).map(d=>`<div><dt>${esc(d.label)}</dt><dd class="${d.direction==='up'?'positive':d.direction==='down'?'negative':''}">${d.direction==='up'?'Bullish push':d.direction==='down'?'Bearish drag':'Neutral'} <small>(score ${d.contribution>=0?'+':''}${d.contribution.toFixed(3)})</small></dd></div>`).join('')}</dl>
-  ${proj?.expertWeights?.length?`<table class="forecast-comparison"><thead><tr><th>Ensemble expert</th><th>Learned weight</th><th>Higher-close est.</th></tr></thead><tbody>${proj.expertWeights.map(w=>`<tr><th scope="row">${esc(w.label)}</th><td>${w.weightPct}%</td><td>${percent(w.probabilityUp)}</td></tr>`).join('')}</tbody></table>`:''}
+  ${proj?.expertWeights?.length?`<p>Each expert counts once in the vote split. Estimates from 48% through 52% are neutral. The forecast uses learned weights.</p><table class="forecast-comparison"><thead><tr><th>Ensemble expert</th><th>Learned weight</th><th>Higher-close est.</th></tr></thead><tbody>${proj.expertWeights.map(w=>`<tr><th scope="row">${esc(w.label)}</th><td>${w.weightPct}%</td><td>${percent(w.probabilityUp)}</td></tr>`).join('')}</tbody></table>`:''}
  </details>`:'';
  const analogSection=analogs?`<details class="guide-disclosure" data-disclosure="analogs"><summary>Closest regime-matched historical setups · ${analogs.count} analogs</summary>
   <p>${analogs.upCount} higher · ${analogs.downCount} flat/lower (${percent(analogs.upRate)} higher-close rate · raw median move ${pct(analogs.medianReturn*100)}).</p>
