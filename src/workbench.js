@@ -61,6 +61,7 @@ export function chartWorkbench({interval,forecastHorizon=5,panel='reading',contr
    <div class="forecast-actions"><button type="submit" class="button primary" data-action="forecast-run">Run study</button><button type="button" class="button" id="forecast-track" aria-pressed="false" aria-describedby="forecast-track-note">Track closes</button><button type="button" class="button" id="forecast-cancel" hidden>Cancel</button></div>
   </form>
   <p id="forecast-track-note" class="data-note">Tracking runs a study on each new close while this Forecast tab is visible. Estimates stay in this browser. Changing the market or study stops tracking.</p>
+  <details class="guide-disclosure" id="btc-observatory"><summary>BTC server study &amp; perpetual markets</summary><div data-research><p class="data-note">Loading hourly observations…</p></div></details>
   <p id="forecast-progress" class="data-note" role="status" aria-live="polite"></p><div id="forecast-result">Waiting for closed candles.</div></div>`;
  const pane=(id,html)=>`<section id="wb-${id}" class="wb-pane" role="tabpanel" aria-labelledby="wb-tab-${id}" tabindex="0" data-chart-pane="${id}" ${panel===id?'':'hidden'}>${html}</section>`;
  const depthHtml=`<div class="order-flow-shell">

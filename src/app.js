@@ -1,3 +1,5 @@
+import { bindObservatory } from './observatory.js';
+import { sweepBps } from './depth-sync.js';
 import {serializeCSV} from './exports.js';
 import './style.css';
 import './theme.css';
@@ -208,7 +210,8 @@ async function loadVenueInstruments(venue){
  backtestView?.options?.();
 }
 
-function cleanPage(){benchmarkObserver?.disconnect();benchmarkObserver=null;benchmarkTask?.controller.abort();benchmarkTask=null;analystChartController?.abort();analystChartController=null;calculatorRequest?.abort();calculatorRequest=null;practice?.dispose();practice=null;backtestView?.dispose?.();backtestView=null;insightsView?.dispose();insightsView=null;resetForecast();riskCalculator?.dispose();riskCalculator=null;clearTimeout(marketSearchTimer);marketCatalogSearch.cancel();document.body.classList.remove('chart-focus');learning?.dispose();learning=null;miniSeries=null;comparison?.dispose();comparison=null;terminal?.dispose();terminal=null;mini?.remove();mini=null;for(const v of visuals)v.dispose();visuals=[];}
+let unbindResearch;
+function cleanPage(){unbindResearch?.();unbindResearch=null;benchmarkObserver?.disconnect();benchmarkObserver=null;benchmarkTask?.controller.abort();benchmarkTask=null;analystChartController?.abort();analystChartController=null;calculatorRequest?.abort();calculatorRequest=null;practice?.dispose();practice=null;backtestView?.dispose?.();backtestView=null;insightsView?.dispose();insightsView=null;resetForecast();riskCalculator?.dispose();riskCalculator=null;clearTimeout(marketSearchTimer);marketCatalogSearch.cancel();document.body.classList.remove('chart-focus');learning?.dispose();learning=null;miniSeries=null;comparison?.dispose();comparison=null;terminal?.dispose();terminal=null;mini?.remove();mini=null;for(const v of visuals)v.dispose();visuals=[];}
 
 function route(){
  const animate=pageGeneration>0;
@@ -978,6 +981,7 @@ function renderTerminal(){
  const initialQuote=seeded?.quote?{venue:'binance',symbol:selected.symbol,price:seeded.quote.price,change:seeded.quote.change,high:seeded.quote.high??null,low:seeded.quote.low??null,updatedAt:seeded.quote.updatedAt,stale:seeded.quality==='last',source:seeded.quality==='live'?'WebSocket':'REST'}:null;
  refreshIndicatorStrip();updateInstrumentOptions();terminal.load(selected,selectedInterval,{initialQuote});
  bindForecastForm();
+ unbindResearch=bindObservatory($("#btc-observatory"));
  $('.wb-tabs').addEventListener('keydown',e=>{
   const tab=e.target.closest('[role="tab"]');
   if(!tab||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
@@ -1197,7 +1201,9 @@ function updateBook(r){
   if(bookEma.key!==bookKey)bookEma={key:bookKey,value:null,samples:0};
   const rawBook=computeOrderBookImbalance({bids:r.data?.bids,asks:r.data?.asks});
   if(rawBook&&Number.isFinite(rawBook.imbalance)){
-   const alpha=0.25;
+   const elapsed=Date.parse(r.fetchedAt)-Date.parse(activeBook?.fetchedAt);
+   const alpha=(r.data?.reconstructed||activeBook?.data?.reconstructed)&&Number.isFinite(elapsed)
+    ?1-Math.pow(.75,Math.max(1,elapsed)/1000):.25;
    bookEma.value=bookEma.value===null?rawBook.imbalance:(bookEma.value*(1-alpha)+rawBook.imbalance*alpha);
    bookEma.samples++;
   }
@@ -1206,14 +1212,16 @@ function updateBook(r){
  if(!$('#orderbook')||$('#wb-depth')?.hidden)return;const now=Date.now();if(r?.cache==='live'&&now-lastBookPaint<250)return;lastBookPaint=r?now:0;
  const wallsHost=$('#book-walls');
  if(!r){$('#book-mode').textContent='AWAITING DATA';if(wallsHost)wallsHost.innerHTML='';$('#orderbook').innerHTML=empty('Book unavailable','Awaiting next valid snapshot.');$('#book-source').textContent='No current snapshot';return;}
- $('#book-mode').textContent=r.cache==='live'?'LIVE · TOP 20':'L2 SNAPSHOT';
+ $('#book-mode').textContent=r.data?.reconstructed?'LIVE · L2 SYNC':r.cache==='live'?'LIVE · TOP 20':'L2 SNAPSHOT';
  const d=r.data,max=Math.max(...d.bids.slice(0,7).map(x=>x[1]),...d.asks.slice(0,7).map(x=>x[1]),1);
  const walls=summarizeBookWalls(d);
  if(wallsHost&&walls){
+  const sweep=levels=>{const n=sweepBps(levels);return n===null?'insufficient depth':n.toFixed(2)+' bp';};
   wallsHost.innerHTML=`<div class="book-walls-box">
    <div class="flow-meter-labels"><span class="positive">Bids ${walls.bidSharePct}% (${moneyMarkup(walls.bidNotional,selected.quote,'compact')})</span><span class="negative">Asks ${walls.askSharePct}% (${moneyMarkup(walls.askNotional,selected.quote,'compact')})</span></div>
    <div class="flow-meter-bar compact"><span class="flow-buy" style="width:${walls.bidSharePct}%"></span><span class="flow-sell" style="width:${walls.askSharePct}%"></span></div>
    <div class="book-wall-tags"><span>Top bid wall: <strong class="positive">${moneyMarkup(walls.bidWall.price,selected.quote)}</strong> (${moneyMarkup(walls.bidWall.notional,selected.quote,'compact')})</span><span>Top ask wall: <strong class="negative">${moneyMarkup(walls.askWall.price,selected.quote)}</strong> (${moneyMarkup(walls.askWall.notional,selected.quote,'compact')})</span></div>
+   <div class="data-note">10k ${esc(inst.quote)} sweep vs best quote · Buy ${sweep(d.asks)} · Sell ${sweep(d.bids)} · before fees</div>
   </div>`;
  }
  const rows=(items,side)=>items.map(x=>`<div class="book-row ${side}" style="--depth:${x[1]/max*100}%"><span>${moneyMarkup(x[0],selected.quote)}</span><span>${num(x[1],5)}</span><span>${moneyMarkup(x[0]*x[1],selected.quote,'compact')}</span></div>`).join('');const bid=d.bids[0]?.[0],ask=d.asks[0]?.[0];const spreadText=formatSpreadPercent(bid,ask);$('#orderbook').innerHTML=rows(d.asks.slice(0,7).reverse(),'ask')+`<div class="book-spread"><span>Spread <strong>${moneyMarkup(ask-bid,selected.quote,'parallel')}</strong></span><small>${esc(spreadText)}</small></div>`+rows(d.bids.slice(0,7),'bid');$('#book-source').textContent=`${r.provider} · ${r.cache==='stale'?'STALE · ':''}${r.cache==='live'?'received '+new Date(r.fetchedAt).toLocaleTimeString():ago(r.fetchedAt)} · top 7 / side`;
