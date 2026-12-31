@@ -406,6 +406,53 @@ export function runOpenBacktest(rawBars, userConfig = {}, { interval, precompute
   }
   const barsPerYear = (365.25 * 86400) / Math.max(stepSec, 60);
 
+  const inputs = { bars, atr14, cfg, initialCapital, feeRate, slipRate,
+    checkLongEntry, checkLongExit, checkShortEntry, checkShortExit };
+  const { trades, equityCurve, benchmarkCurve, totalFees, position, barsInMarket } =
+    simulateWindow(inputs, firstSignal, bars.length, settleAtEnd);
+  const fullSummary = summarizeSegment(equityCurve, trades, initialCapital, barsPerYear);
+  const buyHoldReturnPct = (benchmarkCurve.at(-1).value / initialCapital - 1) * 100;
+  const timeInMarketPct = equityCurve.length ? (barsInMarket / equityCurve.length) * 100 : 0;
+
+  // Walk-forward In-Sample / Out-of-Sample split evaluation
+  const splitPct = Math.max(0, Math.min(95, Number(cfg.splitPct) || 0));
+  let walkForward = null;
+  if (splitPct >= 20 && splitPct <= 90 && equityCurve.length >= 40) {
+    const splitIdx = Math.floor(equityCurve.length * (splitPct / 100));
+    const splitTime = equityCurve[splitIdx].time;
+    // Reuse causal indicator history, never portfolio state. Start the second
+    // window flat at the last training close to allow a next-open fill.
+    const boundary = firstSignal + splitIdx;
+    const train = simulateWindow(inputs, firstSignal, boundary, true);
+    const test = simulateWindow(inputs, boundary - 1, bars.length, true);
+    const inSample = summarizeSegment(train.equityCurve, train.trades, initialCapital, barsPerYear);
+    const outOfSample = summarizeSegment(test.equityCurve, test.trades, initialCapital, barsPerYear);
+    outOfSample.bars--; // the decision close is an anchor, not an extra test candle
+    walkForward = { splitPct, splitTime, inSample, outOfSample };
+  }
+
+  return {
+    ready: true,
+    config: cfg,
+    startTime: bars[firstSignal].time,
+    endTime: bars.at(-1).time,
+    sampleBars: equityCurve.length,
+    totalBars: bars.length,
+    totalFees,
+    timeInMarketPct,
+    buyHoldReturnPct,
+    alphaPct: fullSummary.totalReturnPct - buyHoldReturnPct,
+    openPosition: position,
+    ...fullSummary,
+    trades,
+    equityCurve,
+    benchmarkCurve,
+    walkForward,
+  };
+}
+
+function simulateWindow({ bars, atr14, cfg, initialCapital, feeRate, slipRate,
+  checkLongEntry, checkLongExit, checkShortEntry, checkShortExit }, firstSignal, endExclusive, settleAtEnd) {
   let cash = initialCapital;
   let position = null; // { side: 'long'|'short', entryIndex, entryTime, entryPrice, quantity, margin, entryFee, stopPrice, takePrice, trailExtreme }
   let pendingAction = null; // { action: 'open-long'|'open-short'|'close', reason }
@@ -500,7 +547,7 @@ export function runOpenBacktest(rawBars, userConfig = {}, { interval, precompute
     if (cd > 0) cooldownUntil = idx + cd;
   };
 
-  for (let i = firstSignal; i < bars.length; i++) {
+  for (let i = firstSignal; i < endExclusive; i++) {
     const bar = bars[i];
 
     // 1. Execute pending next-bar-open order decided at previous bar's close
@@ -521,9 +568,10 @@ export function runOpenBacktest(rawBars, userConfig = {}, { interval, precompute
       pendingAction = null;
     }
 
-    // 2. Intrabar Stop-Loss / Trailing Stop / Take-Profit check (conservative: SL evaluated before TP)
+    // Count entry and same-candle exit exposure. Ambiguous intrabar touches settle stop first.
     if (position) {
       const isLong = position.side === 'long';
+      barsInMarket++;
       const trailDist = computeStopDist(cfg.trailingMode, cfg.trailingValue, position.trailExtreme, atr14[Math.max(0, i - 1)] ?? position.entryAtr);
       let activeStop = position.stopPrice;
       if (trailDist) {
@@ -532,21 +580,24 @@ export function runOpenBacktest(rawBars, userConfig = {}, { interval, precompute
       }
       const hitStop = activeStop !== null && (isLong ? bar.low <= activeStop : bar.high >= activeStop);
       const hitTake = position.takePrice !== null && (isLong ? bar.high >= position.takePrice : bar.low <= position.takePrice);
-      if (hitStop) {
+      const opensBeyondTake = hitTake && (isLong ? bar.open >= position.takePrice : bar.open <= position.takePrice);
+      if (opensBeyondTake) {
+        // The open precedes either intrabar extreme. Credit the resting limit only.
+        closePosition(position.takePrice, bar, i, 'Take profit', false);
+      } else if (hitStop) {
         const fill = isLong ? Math.min(bar.open, activeStop) : Math.max(bar.open, activeStop);
         closePosition(fill, bar, i, trailDist && activeStop !== position.stopPrice ? 'Trailing stop' : 'Stop loss', true);
       } else if (hitTake) {
-        const fill = isLong ? Math.max(bar.open, position.takePrice) : Math.min(bar.open, position.takePrice);
-        closePosition(fill, bar, i, 'Take profit', false);
+        closePosition(position.takePrice, bar, i, 'Take profit', false);
       } else {
         // Update trailing extreme after bar completes without stop-out
         position.trailExtreme = isLong ? Math.max(position.trailExtreme, bar.high) : Math.min(position.trailExtreme, bar.low);
       }
     }
 
-    if (position) barsInMarket++;
 
-    if (settleAtEnd && position && i === bars.length - 1) {
+
+    if (settleAtEnd && position && i === endExclusive - 1) {
       closePosition(bar.close, bar, i, 'End of test window');
     }
     // 3. Mark-to-market equity at bar close
@@ -562,7 +613,7 @@ export function runOpenBacktest(rawBars, userConfig = {}, { interval, precompute
     benchmarkCurve.push({ time: bar.time, value: bhEquity });
 
     // 4. Evaluate signal rules on completed close for NEXT bar's open (zero lookahead!)
-    if (i < bars.length - 1) {
+    if (i < endExclusive - 1) {
       const maxHold = Math.max(0, Math.round(Number(cfg.maxHoldBars) || 0));
       if (position) {
         const heldTooLong = maxHold > 0 && (i - position.entryIndex) >= maxHold;
@@ -581,45 +632,7 @@ export function runOpenBacktest(rawBars, userConfig = {}, { interval, precompute
       }
     }
   }
-
-  const fullSummary = summarizeSegment(equityCurve, trades, initialCapital, barsPerYear);
-  const buyHoldReturnPct = (benchmarkCurve.at(-1).value / initialCapital - 1) * 100;
-  const timeInMarketPct = equityCurve.length ? (barsInMarket / equityCurve.length) * 100 : 0;
-
-  // Walk-forward In-Sample / Out-of-Sample split evaluation
-  const splitPct = Math.max(0, Math.min(95, Number(cfg.splitPct) || 0));
-  let walkForward = null;
-  if (splitPct >= 20 && splitPct <= 90 && equityCurve.length >= 40) {
-    const splitIdx = Math.floor(equityCurve.length * (splitPct / 100));
-    const splitTime = equityCurve[splitIdx].time;
-    const isTrades = trades.filter(t => t.exitTime < splitTime);
-    const oosTrades = trades.filter(t => t.exitTime >= splitTime);
-    walkForward = {
-      splitPct,
-      splitTime,
-      inSample: summarizeSegment(equityCurve.slice(0, splitIdx), isTrades, equityCurve[0].value, barsPerYear),
-      outOfSample: summarizeSegment(equityCurve.slice(splitIdx - 1), oosTrades, equityCurve[splitIdx - 1].value, barsPerYear),
-    };
-  }
-
-  return {
-    ready: true,
-    config: cfg,
-    startTime: bars[firstSignal].time,
-    endTime: bars.at(-1).time,
-    sampleBars: equityCurve.length,
-    totalBars: bars.length,
-    totalFees,
-    timeInMarketPct,
-    buyHoldReturnPct,
-    alphaPct: fullSummary.totalReturnPct - buyHoldReturnPct,
-    openPosition: position,
-    ...fullSummary,
-    trades,
-    equityCurve,
-    benchmarkCurve,
-    walkForward,
-  };
+  return { trades, equityCurve, benchmarkCurve, totalFees, position, barsInMarket };
 }
 
 export function extractSweepableParameters(config) {

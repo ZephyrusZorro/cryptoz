@@ -93,7 +93,11 @@ export class TerminalChart {
     this.healthTimer=setInterval(()=>this.checkConnection(gen),5000);
     return;
    }
-   this.closeSocket();
+   // A ticker may arrive during the REST retry. Retire that connection and
+   // any scheduled reconnect before reporting that the chart is unavailable.
+   this.stopNetwork();
+   this.lastStream=0;this.lastSocketFrame=0;this.lastBookAt=0;this.lastTradeAt=0;
+   this.quote=null;this.onQuote(null);this.onBook(null);this.onTrade?.(null);
    this.host.innerHTML=`<div class="chart-loading error-state"><strong>Chart unavailable</strong><p>${esc(e.message)}</p><button data-action="retry-chart" class="button">Retry connection</button><small>Select another venue or instrument. No synthetic candles are shown.</small></div>`;this.status('unavailable');this.historyStatus='unavailable';this.onWindow?.({visible:0,total:0,historyStatus:'unavailable'});
   }
  }

@@ -547,7 +547,7 @@ export function mountBacktestStudio({ root, instrument, getInstruments, storage,
       const wf = r.walkForward;
       const wfTable = wf && wf.inSample && wf.outOfSample ? `<div class="bt-wf-box">
        <h3>Chronological split (${wf.splitPct}% In-Sample vs ${100 - wf.splitPct}% Out-of-Sample)</h3>
-       <p class="bt-hint">Compares earlier training window against unseen later candles (split at ${fmtTime(wf.splitTime)}).</p>
+       <p class="bt-hint">Each period starts flat with the same capital and closes open positions at its end. The later period uses earlier candles for indicators only. Split at ${fmtTime(wf.splitTime)}.</p>
        <div class="practice-table" tabindex="0"><table>
         <thead><tr><th>Segment</th><th>Bars</th><th>Trades</th><th>Net Return</th><th>Sharpe</th><th>Max DD</th><th>Win Rate</th><th>Profit Factor</th></tr></thead>
         <tbody>
