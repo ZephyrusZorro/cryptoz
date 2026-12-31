@@ -9,7 +9,8 @@ const PRIOR_VERSION = 'adaptive-v3';
 const V4_VERSION = 'adaptive-v4';
 const V5_VERSION = 'adaptive-v5';
 const V6_VERSION = 'adaptive-v6';
-const MAX_RECORDS = { [LEGACY_VERSION]: 192, [PRESET_VERSION]: 384, [PRIOR_VERSION]: 384, [V4_VERSION]: 384, [V5_VERSION]: 384, [V6_VERSION]: 384, [FORECAST_VERSION]: 384 };
+const V61_VERSION = 'adaptive-v6.1';
+const MAX_RECORDS = { [LEGACY_VERSION]: 192, [PRESET_VERSION]: 384, [PRIOR_VERSION]: 384, [V4_VERSION]: 384, [V5_VERSION]: 384, [V6_VERSION]: 384, [V61_VERSION]: 384, [FORECAST_VERSION]: 384 };
 const MAX_PER_SCOPE = 32;
 const MAX_SERIALIZED_LENGTH = 1_500_000;
 const BENCHMARK_IDS = new Set(['historical', 'recent', 'momentum', 'even']);
@@ -51,7 +52,7 @@ function forecastFields(row) {
   const suffix = venue === 'binance' ? 'USDT' : '-USD';
   if (!validInstrument({ venue, symbol, base: symbol.slice(0, -suffix.length), quote })) return null;
   const step = stepFor(interval);
-  const windowedVersion = version === PRIOR_VERSION || version === V4_VERSION || version === V5_VERSION || version === V6_VERSION || version === FORECAST_VERSION;
+  const windowedVersion = version === PRIOR_VERSION || version === V4_VERSION || version === V5_VERSION || version === V6_VERSION || version === V61_VERSION || version === FORECAST_VERSION;
   const supported = version === LEGACY_VERSION && horizon === FORECAST_HORIZON
     || version === PRESET_VERSION && FORECAST_HORIZONS.includes(horizon)
     || windowedVersion && validForecastHorizon(horizon)

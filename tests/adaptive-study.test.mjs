@@ -36,6 +36,10 @@ test('walk-forward forecasts beat the strongest baseline on directional regimes'
   assert.ok(result.evidence.modelAccuracy >= result.evidence.strongestBaseline.accuracy);
   assert.ok(result.evidence.passed);
   assert.ok(result.reliability.current.supported);
+  assert.equal(result.risk.marketIssue, null);
+  assert.equal(result.risk.spotIssue, null);
+  assert.ok(result.risk.scorePaths.withoutBestPct > 0);
+  assert.equal(result.risk.allPaths.count, result.evidence.count);
   assert.equal(result.forecast.direction, 'up');
   assert.ok(result.forecast.probabilityUp > 0.6);
   assert.equal(result.forecast.asOf, bars.at(-1).time + step);
@@ -275,10 +279,10 @@ test('the worker responds to a failed request and accepts the next valid analysi
   assert.ok(response.result.horizons[12].evidence.count >= 50);
 });
 
-test('adaptive-v6.1 exposes causal market regime, 13 feature drivers, 5 experts, probability-consistent corridor and trajectory fan without future leakage', () => {
+test('adaptive-v6.2 exposes causal market regime, 13 feature drivers, 5 experts, probability-consistent corridor and trajectory fan without future leakage', () => {
   const bars = series(1_062);
   const res = evaluate(bars, { singleHorizon: true });
-  assert.equal(res.version, 'adaptive-v6.1');
+  assert.equal(res.version, 'adaptive-v6.2');
   assert.ok(Number.isFinite(res.evidence.brierSkill) && res.evidence.brierSkill > 0);
   assert.ok(res.regime && ['Trending up', 'Trending down', 'Ranging / mixed'].includes(res.regime.structure));
   assert.ok(['Quiet', 'Normal', 'Elevated'].includes(res.regime.volatility));
@@ -292,4 +296,25 @@ test('adaptive-v6.1 exposes causal market regime, 13 feature drivers, 5 experts,
   assert.ok(Array.isArray(res.projection.corridor.trajectory) && res.projection.corridor.trajectory.length >= 5);
   assert.equal(res.projection.expertWeights.length, 5);
   assert.ok(res.projection.consensus && res.projection.consensus.total === 5);
+});
+
+test('the next candle can change an exit but cannot change the pre-entry risk levels or score', () => {
+  const bars = series(600);
+  const run = data => evaluate(data, { singleHorizon: true }).evidence.origins.at(-1);
+  const original = run(bars);
+  const index = bars.findIndex(b => b.time === original.asOf);
+  assert.ok(index > 0);
+  const changed = bars.slice();
+  const bar = changed[index];
+  changed[index] = { ...bar, low: bar.open * 0.8, high: bar.open * 1.2 };
+  const next = run(changed);
+  for (const field of ['modelProbability', 'rawProbability', 'structure', 'volatility', 'atr']) {
+    assert.equal(next[field], original[field]);
+  }
+  assert.equal(original.path.ambiguous, false);
+  assert.equal(next.path.ambiguous, true);
+  assert.equal(next.path.offset, 1);
+  assert.equal(next.path.entry, bar.open);
+  assert.equal(next.path.stop, original.path.stop);
+  assert.equal(next.path.target, original.path.target);
 });

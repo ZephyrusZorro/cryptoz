@@ -155,6 +155,23 @@ function renderForecastFanSvg(corridor,interval,horizon,quote){
  </div>`;
 }
 
+function forecastRiskDetails(result) {
+ const risk=result.risk;
+ if(!risk || !result.regime)return '';
+ const {rule,marketCount,modelBrier,minimum,allPaths,scorePaths,matchedPaths}=risk;
+ const net=value=>Number.isFinite(value)?pct(value):'–';
+ const rows=[['All tests',allPaths],['Same score band',scorePaths],['Same band and market',matchedPaths]];
+ const {structure,volatility}=result.regime;
+ return `<details class="guide-disclosure" data-disclosure="path-risk">
+  <summary>Market conditions and spot exits</summary>
+  <p>${esc(structure)} · ${esc(volatility.toLowerCase())} volatility. ${marketCount} ${marketCount===1?"test matched":"tests matched"} both conditions. The model’s probability error was ${Number.isFinite(modelBrier)?modelBrier.toFixed(4):'unavailable'} against 0.2500 for even chance. Both directions require at least ${minimum} matches and lower error.</p>
+  <p>Each simulation buys at the next open. The target is ${rule.targetAtr} ATR above entry and the stop is ${rule.stopAtr} ATR below. ATR uses only candles through the forecast close. Remaining positions exit at the end of ${result.horizon} bars. Each side includes ${rule.feeBps/100}% fees and ${rule.slipBps/100}% slippage.</p>
+  <table class="forecast-comparison"><thead><tr><th>Spot tests</th><th>Target / stop / expiry</th><th>Mean net</th></tr></thead><tbody>${rows.map(([label,p])=>`<tr><th scope="row">${label} (${p.count})</th><td>${p.targets} / ${p.stops} / ${p.expired}</td><td>${net(p.averageNetPct)}</td></tr>`).join('')}</tbody></table>
+  <p>${allPaths.ambiguous} ${allPaths.ambiguous===1?"ambiguous candle counted as a stop":"ambiguous candles counted as stops"}. Gaps below the stop use the opening price. ${allPaths.missing} ${allPaths.missing===1?"test":"tests"} lacked usable levels. These are simulated entries across test windows, including unverified estimates.</p>
+  <p>Upside calls require at least ${minimum} complete entries in the current score band, with no missing paths and a positive mean after removing the best result (${net(scorePaths.withoutBestPct)}). When at least ${minimum} also match market conditions, their mean must be positive.</p>
+ </details>`;
+}
+
 export function forecastPanel(result,{archive=false,recorded=null,superseded=false,macro=null}={}){
  const number=x=>Number.isFinite(x)?x.toFixed(3):'—';
  const percent=x=>Number.isFinite(x)?(100*x).toFixed(1)+'%':'—';
@@ -222,7 +239,7 @@ export function forecastPanel(result,{archive=false,recorded=null,superseded=fal
  ${evidence?`<dl class="forecast-metrics"><div><dt>Training examples in latest fit</dt><dd>${evidence.trainingCount}</dd></div><div><dt>Historical tests</dt><dd>${evidence.count}</dd></div><div><dt>Model probability error</dt><dd>${number(evidence.modelBrier)}</dd></div><div><dt>Best baseline error</dt><dd>${number(baseline?.brier??evidence.baselineBrier)}</dd></div></dl>
  <p class="forecast-interpretation">The strongest comparison is ${esc(baseline?.label??'Historical up rate')}. A lower probability error means scores were closer to what happened in the historical tests.</p>
  <ul class="forecast-checks" aria-label="Evidence checks">${checks.map(([key,label,detail])=>`<li><strong>${evidence.checks?.[key]?'Met':'Missed'} · ${label}</strong><small>${detail}</small></li>`).join('')}</ul>
- ${driversSection}${analogSection}
+ ${forecastRiskDetails(result)}${driversSection}${analogSection}
  <details class="guide-disclosure" data-disclosure="test"><summary>How the study was tested</summary><p>${timestamp(evidence.start)} to ${timestamp(evidence.end)}. ${esc(result.method)}. Each test uses earlier outcomes only. The estimate adjusts for persistent errors in prior scores. The fan interpolates between the last close and the horizon. Net returns assume a spot purchase and sale at the displayed costs.</p>
  ${comparators.length?`<table class="forecast-comparison"><thead><tr><th>Method</th><th>Error</th><th>Accuracy</th></tr></thead><tbody><tr><th scope="row">Forecast model</th><td>${number(evidence.modelBrier)}</td><td>${percent(evidence.modelAccuracy)}</td></tr>${comparators.map(row=>`<tr><th scope="row">${esc(row.label)}</th><td>${number(row.brier)}</td><td>${percent(row.accuracy)}</td></tr>`).join('')}</tbody></table>`:''}
  ${blocks.length?`<table class="forecast-comparison"><thead><tr><th>Time block</th><th>Cases</th><th>Model error</th><th>Baseline error</th></tr></thead><tbody>${blocks.map((block,index)=>`<tr><th scope="row">${index+1}${index===blocks.length-1?' · latest':''}</th><td>${block.count}</td><td>${number(block.modelBrier)}</td><td>${number(block.baselineBrier)}</td></tr>`).join('')}</tbody></table>`:''}

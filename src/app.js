@@ -837,7 +837,10 @@ function bindForecastForm(){
 function exportForecastCases(){
  const rows=forecastView?.result?.evidence?.origins;if(!rows?.length||!terminal)return;
  const date=t=>new Date(t*1000).toISOString();
- download(`cryptoz-test-${terminal.instrument.venue}-${terminal.instrument.symbol}-${terminal.interval}-${forecastHorizon}bars.csv`,serializeCSV(['origin_close_utc','target_close_utc','training_labels_through_utc','horizon_bars','model_score_up','historical_rate_up','recent_rate_up','last_close_momentum','actual_higher','actual_return','spot_net_pct','even_chance','raw_score_up'],rows.map(r=>[date(r.asOf),date(r.targetCloseAt),date(r.trainedThrough),r.horizon??forecastHorizon,r.modelProbability,r.baselineProbability,r.recentBaselineProbability??'',r.momentumBaselineProbability??'',r.actualUp,r.actualReturn??'',r.netLongPct??'',r.evenProbability??'',r.rawProbability??''])),'text/csv');
+ download(`cryptoz-test-${terminal.instrument.venue}-${terminal.instrument.symbol}-${terminal.interval}-${forecastHorizon}bars.csv`,serializeCSV(['origin_close_utc','target_close_utc','training_labels_through_utc','horizon_bars','model_score_up','historical_rate_up','recent_rate_up','last_close_momentum','actual_higher','actual_return','spot_net_pct','even_chance','raw_score_up',
+  'model_version','trend','volatility','atr_at_origin','score_band','entry_open','stop_price','target_price','exit_event','exit_price','exit_bar','ambiguous','path_net_pct'],rows.map(r=>[date(r.asOf),date(r.targetCloseAt),date(r.trainedThrough),r.horizon??forecastHorizon,r.modelProbability,r.baselineProbability,r.recentBaselineProbability??'',r.momentumBaselineProbability??'',r.actualUp,r.actualReturn??'',r.netLongPct??'',r.evenProbability??'',r.rawProbability??'',
+  forecastView.result.version,r.structure,r.volatility,r.atr??'',['below 40%','40% to below 60%','60% and above'][r.scoreBand],
+  r.path?.entry??'',r.path?.stop??'',r.path?.target??'',r.path?.event??'unavailable',r.path?.exit??'',r.path?.offset??'',r.path?Number(r.path.ambiguous):'',r.path?.netPct??''])),'text/csv');
 }
 
 function exportForecastJournal(){
