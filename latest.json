@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": 1798707622,
+  "generatedAt": 1798707917,
   "asOf": 1798707600,
   "records": 2,
   "derivativeRecords": 2,
@@ -39,6 +39,15 @@
       },
       "total": 2,
       "overdue": 0,
+      "upside": {
+        "count": 0,
+        "higher": 0,
+        "measured": 0,
+        "profitable": 0,
+        "meanNetPct": null,
+        "feeBps": 10,
+        "slipBps": 5
+      },
       "pending": 2,
       "settled": 0,
       "missingHours": 0,
@@ -57,6 +66,11 @@
         "recent": null,
         "state": "collecting",
         "drift": false
+      },
+      "coverage": {
+        "expected": 960,
+        "valid": 960,
+        "latestGap": null
       }
     },
     {
@@ -65,6 +79,15 @@
       "latest": null,
       "total": 0,
       "overdue": 0,
+      "upside": {
+        "count": 0,
+        "higher": 0,
+        "measured": 0,
+        "profitable": 0,
+        "meanNetPct": null,
+        "feeBps": 10,
+        "slipBps": 5
+      },
       "pending": 0,
       "settled": 0,
       "missingHours": 0,
@@ -83,6 +106,11 @@
         "recent": null,
         "state": "collecting",
         "drift": false
+      },
+      "coverage": {
+        "expected": 960,
+        "valid": 959,
+        "latestGap": 1797699600
       }
     }
   ],
@@ -92,12 +120,12 @@
       {
         "venue": "deribit",
         "contract": "BTC-PERPETUAL",
-        "time": 1798707604242,
-        "mark": 50960.44,
-        "oiUsd": 594062340,
+        "time": 1798707898512,
+        "mark": 50972.74,
+        "oiUsd": 593683870,
         "fundingHours": 8,
-        "fundingPct": 0.015933,
-        "basisPct": 0.045114145856506305,
+        "fundingPct": 0.015903999999999998,
+        "basisPct": 0.04372875141853694,
         "previousAt": null,
         "oiChange24hPct": null,
         "fundingChangePp": null
@@ -105,12 +133,12 @@
       {
         "venue": "kraken",
         "contract": "PF_XBTUSD",
-        "time": 1798707604217,
-        "mark": 50936.09113213267,
-        "oiUsd": 121445297.2250368,
+        "time": 1798707898500,
+        "mark": 50946.67967099838,
+        "oiUsd": 121440031.17402497,
         "fundingHours": 1,
         "fundingPct": 0.00076256375,
-        "basisPct": 0.0053818021643392555,
+        "basisPct": 0.009362960671044362,
         "previousAt": null,
         "oiChange24hPct": null,
         "fundingChangePp": null
