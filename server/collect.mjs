@@ -1,0 +1,74 @@
+// Run with Node 24. The output directory must be a checked out forecast-data tree.
+import { readFileSync, writeFileSync, existsSync, appendFileSync, lstatSync } from 'node:fs';
+import { join } from 'node:path';
+import { openStore, issue, MARKETS, scoreSeries } from './forecast-store.mjs';
+import { candles, derivatives, withChanges } from './market-sources.mjs';
+
+const dir = process.argv[2];
+if (!dir) throw Error('Specify an output directory');
+for (const file of ['predictions.ndjson','derivatives.ndjson','latest.json','vercel.json']) {
+  const path = join(dir,file);
+  if (existsSync(path) && !lstatSync(path).isFile()) throw Error('Expected a regular file');
+}
+const load = file => existsSync(join(dir,file)) ? readFileSync(join(dir,file),'utf8') : '';
+const save = (file,text) => writeFileSync(join(dir,file),text);
+const text = load('predictions.ndjson');
+const store = openStore(text);
+const history = load('derivatives.ndjson').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+const last = load('latest.json');
+const end = Math.floor(Date.now()/3600000)*3600;
+if (last) {
+  const check = JSON.parse(last);
+  if (check.schema !== 1 || check.records !== store.rows().length || check.derivativeRecords !== history.length
+    || check.asOf > end) throw Error('Inconsistent research history');
+} else if (existsSync(join(dir,'.git/FETCH_HEAD')) || text || history.length) throw Error('Missing data manifest');
+
+const [spot, perp] = await Promise.all([
+  Promise.allSettled(MARKETS.map(m => candles(m,end))),derivatives(end)
+]);
+let covered = 0;
+for (const [i,market] of MARKETS.entries()) {
+  if (spot[i].status === 'rejected') {
+    console.warn('::warning::'+market.symbol+' unavailable. '+spot[i].reason.message);
+    continue;
+  }
+  const bars = spot[i].value;
+  const settled = store.settle(market,bars,Math.floor(Date.now()/1000));
+  const forecast = issue(market,bars,Math.floor(Date.now()/1000));
+  if (!forecast) {
+    console.warn('::warning::'+market.symbol+' has insufficient continuous closed candles');
+    continue;
+  }
+  const issuedAt = Math.floor(Date.now()/1000);
+  if (issuedAt >= end+3600) throw Error('Hour changed during collection. Retry on a fresh window.');
+  const added = store.record({...forecast,issuedAt});
+  covered++;
+  console.info(market.symbol,added ? 'recorded' : 'already recorded',forecast.asOf,'settled',settled);
+}
+if (!covered && !perp.tickers.length && !perp.liquidations) throw Error('No validated sources');
+const previous = history.at(-1);
+if (previous?.asOf === end) {
+  for (const t of previous.tickers) if (!perp.tickers.some(x => x.venue === t.venue)) perp.tickers.push(t);
+  if (previous.liquidations?.complete || !perp.liquidations) perp.liquidations = previous.liquidations;
+  history.pop();
+}
+const derivativesReport = {...perp,tickers:withChanges(perp.tickers,history)};
+history.push(perp);
+const rows = store.rows();
+const now = Math.floor(Date.now()/1000);
+const markets = MARKETS.map(m => scoreSeries(rows,m,now));
+const summary = {schema:1,generatedAt:now,asOf:end,records:rows.length,derivativeRecords:history.length,
+  markets,derivatives:derivativesReport};
+save('predictions.ndjson',store.dump());
+save('derivatives.ndjson',history.map(row => JSON.stringify(row)+'\n').join(''));
+save('latest.json',JSON.stringify(summary,null,2)+'\n');
+save('vercel.json','{"git":{"deploymentEnabled":false}}\n');
+store.close();
+const report = ['## BTC hourly research', new Date(end*1000).toISOString(),
+  ...markets.map(m => m.symbol+' · '+m.total+' issued · '+m.samples+' independent outcomes · '+m.overdue+' overdue · '+m.missingHours+' missing hours'),
+  'Perpetuals · '+(perp.tickers.map(t=>t.venue).join(', ') || 'unavailable'),
+  'Deribit liquidation coverage · '+(perp.liquidations ? (perp.liquidations.complete ? 'complete' : 'partial') : 'unavailable')
+].join('\n\n');
+console.log(report);
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY,report+'\n');
+if (!covered) console.warn('::warning::No fresh spot forecasts. Research only.');
