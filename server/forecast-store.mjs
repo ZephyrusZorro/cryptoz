@@ -1,3 +1,4 @@
+import { netSpotReturn, PATH_RULE } from '../src/forecast-risk.js';
 import { DatabaseSync } from 'node:sqlite';
 import { FORECAST_VERSION, closedStudyCandles, evaluateAdaptiveStudy } from '../src/adaptive-study.js';
 
@@ -19,6 +20,8 @@ export function validateRow(r) {
     || !Number.isSafeInteger(r.issuedAt) || r.issuedAt < r.asOf || r.issuedAt >= r.asOf + HOUR
     || !['wait','up','not-higher'].includes(r.direction)
     || ![r.probabilityUp,r.benchmarkProbabilityUp,r.shadowProbabilityUp,r.baselineProbabilityUp].every(prob)
+    || (r.paper != null && (r.direction !== 'up' || !r.settledAt || !price(r.paper.entry)
+      || r.paper.entryAt !== Math.ceil((r.issuedAt+120)/HOUR)*HOUR || !Number.isFinite(r.paper.netPct)))
     || (r.candidate != null && !prob(r.candidate.probabilityUp))
     || !(r.settledAt == null && r.targetClose == null || Number.isSafeInteger(r.settledAt)
       && r.settledAt >= r.targetCloseAt && price(r.targetClose))) throw Error('Invalid forecast record');
@@ -54,13 +57,24 @@ export function openStore(text = '') {
       return true;
     },
     settle(market,bars,now) {
-      const prices = new Map(closedStudyCandles(bars,'1h',now,now).map(b => [b.time+HOUR,b.close]));
+      const closed = closedStudyCandles(bars,'1h',now,now);
+      const prices = new Map(closed.map(b => [b.time+HOUR,b.close]));
+      const opens = new Map(closed.map(b => [b.time,b.open]));
       let n = 0;
       for (const r of rows()) {
         if (r.venue !== market.venue || r.symbol !== market.symbol || r.settledAt != null
           || r.targetCloseAt > now || !prices.has(r.targetCloseAt)) continue;
         r.targetClose = prices.get(r.targetCloseAt);
         r.settledAt = now;
+        // The as-of candle's next open can precede issuance. Use the first UTC
+        // hour at least two minutes after issuance and never substitute a later fill.
+        if (r.direction === 'up') {
+          const entryAt = Math.ceil((r.issuedAt+120)/HOUR)*HOUR;
+          const entry = opens.get(entryAt);
+          const netPct = price(entry) ? netSpotReturn(entry,r.targetClose) : null;
+          r.paper = entryAt < r.targetCloseAt && Number.isFinite(netPct)
+            ? {entryAt,entry,netPct,feeBps:PATH_RULE.feeBps,slipBps:PATH_RULE.slipBps} : null;
+        }
         validateRow(r);
         update.run(JSON.stringify(r),key(r),r.asOf);
         n++;
@@ -105,7 +119,18 @@ export function scoreSeries(records, market, now, candidateVersion) {
   const latest = series.at(-1) ?? null;
   const overdue = series.filter(r => !mature(r) && r.targetCloseAt <= now).length;
   const calls = sample.filter(r => r.direction !== 'wait');
-  return { venue:market.venue, symbol:market.symbol, latest, total:series.length, overdue,
+  // Separate first-eligible-up series. A 'wait' in the broader probability
+  // series must not consume the next actionable call. Select before grading.
+  const upSeries = [];
+  for (const r of series) if (r.direction === 'up' && (!upSeries.length || r.asOf >= upSeries.at(-1).targetCloseAt))
+    upSeries.push(r);
+  const up = upSeries.filter(mature);
+  const returns = up.filter(r=>r.paper?.feeBps===PATH_RULE.feeBps && r.paper?.slipBps===PATH_RULE.slipBps
+    && Number.isFinite(r.paper.netPct)).map(r=>r.paper.netPct);
+  const upside = {count:up.length,higher:up.filter(r=>r.targetClose>r.originClose).length,
+    measured:returns.length,profitable:returns.filter(n=>n>0).length,meanNetPct:mean(returns),
+    feeBps:PATH_RULE.feeBps,slipBps:PATH_RULE.slipBps};
+  return { venue:market.venue, symbol:market.symbol, latest, total:series.length, overdue, upside,
     pending:series.filter(r => r.targetCloseAt > now).length, settled:series.filter(mature).length,
     missingHours:latest ? Math.floor((now-series[0].asOf)/HOUR)+1-series.length : 0,
     samples:sample.length, brier:brier(sample,'probabilityUp'), baseline:brier(sample,'benchmarkProbabilityUp'),
