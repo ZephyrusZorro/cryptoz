@@ -100,3 +100,37 @@ test('liquidations deduplicate dual-sided fills and mark incomplete coverage',as
   assert.equal(await liquidationWindow(time,async()=>({result:{trades:[],has_more:false}})),null);
   await assert.rejects(()=>liquidationWindow(time,async()=>({result:{trades:[a,{...a,amount:1}],has_more:false}})));
 });
+
+test('a higher target can still lose after a delayed entry and two-sided costs',()=>{
+  const store=openStore();
+  store.record(row());
+  store.record({...row(1),direction:'up',issuedAt:end+2*h-25});
+  store.record({...row(2),direction:'up'});
+  const bars=[bar(end+3*h,9),bar(end+4*h,11),bar(end+6*h,11.01),bar(end+7*h,13)];
+  store.settle(market,bars,end+7*h);
+  const settled=store.rows()[1];
+  assert.equal(settled.paper.entryAt,end+3*h);
+  assert.equal(settled.paper.entry,11);
+  assert.ok(settled.paper.netPct < 0);
+  const a=scoreSeries(store.rows(),market,end+7*h).upside;
+  assert.equal(a.count,1);
+  assert.equal(a.higher,1);
+  assert.equal(a.measured,1);
+  assert.equal(a.profitable,0);
+  assert.ok(a.meanNetPct < 0);
+  const retry=openStore(store.dump());
+  assert.deepEqual(retry.rows(),store.rows());
+  retry.close();
+  store.close();
+});
+
+test('missing entry candle leaves a scored direction without simulated profit',()=>{
+  const store=openStore();
+  store.record({...row(),direction:'up'});
+  store.settle(market,[bar(end+5*h)],end+5*h);
+  const a=scoreSeries(store.rows(),market,end+5*h).upside;
+  assert.equal(a.count,1);
+  assert.equal(a.measured,0);
+  assert.equal(a.meanNetPct,null);
+  store.close();
+});

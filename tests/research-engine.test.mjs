@@ -73,12 +73,12 @@ test('challenger comparison uses matched versions only and flags recent reversal
 });
 
 test('delayed snapshots hide current probabilities and expired derivative context',()=>{
-  const report={schema:1,generatedAt:end+10,asOf:end,markets:[{venue:'binance',latest:{asOf:end,originClose:1,
+  const report={schema:1,generatedAt:end+10,asOf:end,markets:[{venue:'binance',latest:{asOf:end,issuedAt:end+10,originClose:1,
     probabilityUp:.5,targetCloseAt:end+5*h}}],derivatives:{asOf:end,tickers:[],liquidations:null}};
-  assert.match(researchLines(report,now+30000).join(' '),/50.0000%/);
+  assert.match(researchLines(report,now+30000).join(' '),/50[.]0%/);
   const stale=researchLines(report,now+7200000).join(' ');
   assert.match(stale,/Delayed/);
-  assert.doesNotMatch(stale,/50.0000%/);
+  assert.doesNotMatch(stale,/50[.]0%/);
   assert.throws(()=>researchLines({...report,generatedAt:end+100},now));
 });
 
@@ -124,4 +124,12 @@ test('real chart pipeline discards invalidated depth and returns to the partial 
   assert.equal(books.at(-1),null);
   emit({lastUpdateId:110,bids:[[100,2]],asks:[[101,1]]},'btcusdt@depth20');
   assert.equal(books.at(-1).data.sequence,110);
+});
+
+test('the server panel explains the precise gap without borrowing another exchange price',()=>{
+  const report={schema:1,generatedAt:end+10,asOf:end,markets:[{venue:'coinbase',latest:null,
+    coverage:{expected:960,valid:959,latestGap:end-h}}],derivatives:{asOf:end,tickers:[],liquidations:null}};
+  const text=researchLines(report,now+30000).join(' ');
+  assert.match(text,/Coinbase BTC.USD .*959 of 960.*Latest gap/);
+  assert.doesNotMatch(text,/estimated chance/);
 });
