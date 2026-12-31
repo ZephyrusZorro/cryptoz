@@ -299,6 +299,17 @@ export function createGateway({fetcher=fetch,now=Date.now}={}) {
      extremeStreak:streak,history:history.slice(0,30).reverse(),
     };
    });
+   else if(route==='observatory'){
+    if(p.size)return Response.json({error:'No query parameters accepted'},{status:400});
+    result=await cached('observatory','CRYPTOZ hourly research',60000,async signal=>{
+     const report=await upstream('https://raw.githubusercontent.com/ZephyrusZorro/cryptoz/forecast-data/latest.json',false,signal,5500);
+     if(report?.schema!==1||!Array.isArray(report.markets)||report.markets.length!==2
+       ||!Number.isSafeInteger(report.generatedAt)||!Number.isSafeInteger(report.asOf)||report.asOf%3600
+       ||report.generatedAt<report.asOf||report.generatedAt*1000>now()+30000||report.generatedAt-report.asOf>=3600
+       ||report.derivatives?.asOf!==report.asOf)throw Error('Invalid research snapshot');
+     return report;
+    });
+   }
    else if(route==='news'){
     const win=p.get('window')??'latest';
     if(!Object.hasOwn(NEWS_WINDOWS,win)||p.size>(p.has('window')?1:0))return Response.json({error:'Invalid news window'},{status:400});

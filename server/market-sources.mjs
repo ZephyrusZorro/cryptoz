@@ -62,7 +62,7 @@ export function ticker(venue,data,now) {
 
 // Split dense time ranges instead of advancing past a partially read millisecond.
 // Count each trade once even when both maker and taker were liquidated.
-export async function liquidationWindow(end,get=requestJson,limit=15) {
+export async function liquidationWindow(end,get=requestJson,limit=63) {
   const start = end-HOUR;
   const trades = new Map();
   let reads = 0, complete = true;

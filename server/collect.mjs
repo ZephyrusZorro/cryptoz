@@ -1,3 +1,4 @@
+import { fitRegime, CANDIDATE } from './regime-model.mjs';
 // Run with Node 24. The output directory must be a checked out forecast-data tree.
 import { readFileSync, writeFileSync, existsSync, appendFileSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,9 +35,12 @@ for (const [i,market] of MARKETS.entries()) {
   }
   const bars = spot[i].value;
   const settled = store.settle(market,bars,Math.floor(Date.now()/1000));
-  const forecast = issue(market,bars,Math.floor(Date.now()/1000));
+  const forecast = issue(market,bars,Math.floor(Date.now()/1000),fitRegime);
   if (!forecast) {
-    console.warn('::warning::'+market.symbol+' has insufficient continuous closed candles');
+    const present = new Set(bars.map(b=>b.time));
+    const gaps = Array.from({length:960},(_,i)=>end-(i+1)*3600).filter(t=>!present.has(t));
+    console.warn('::warning::'+market.symbol+' has insufficient continuous closed candles. Received '+bars.length+
+      ', missing '+gaps.length+', latest missing hours '+gaps.slice(0,4).map(t=>new Date(t*1000).toISOString()).join(', '));
     continue;
   }
   const issuedAt = Math.floor(Date.now()/1000);
@@ -56,7 +60,9 @@ const derivativesReport = {...perp,tickers:withChanges(perp.tickers,history)};
 history.push(perp);
 const rows = store.rows();
 const now = Math.floor(Date.now()/1000);
-const markets = MARKETS.map(m => scoreSeries(rows,m,now));
+const markets = MARKETS.map(m => scoreSeries(rows,m,now,CANDIDATE));
+for (const m of markets) if (m.overdue || m.comparison.drift)
+  console.warn('::warning::'+m.symbol+' review required. '+m.overdue+' overdue. Drift '+m.comparison.drift);
 const summary = {schema:1,generatedAt:now,asOf:end,records:rows.length,derivativeRecords:history.length,
   markets,derivatives:derivativesReport};
 save('predictions.ndjson',store.dump());
@@ -65,7 +71,7 @@ save('latest.json',JSON.stringify(summary,null,2)+'\n');
 save('vercel.json','{"git":{"deploymentEnabled":false}}\n');
 store.close();
 const report = ['## BTC hourly research', new Date(end*1000).toISOString(),
-  ...markets.map(m => m.symbol+' · '+m.total+' issued · '+m.samples+' independent outcomes · '+m.overdue+' overdue · '+m.missingHours+' missing hours'),
+  ...markets.map(m => m.symbol+' · '+m.total+' issued · '+m.samples+' independent outcomes · '+m.overdue+' overdue · '+m.missingHours+' missing hours · '+m.comparison.state+(m.comparison.drift?' · drift flagged':'')),
   'Perpetuals · '+(perp.tickers.map(t=>t.venue).join(', ') || 'unavailable'),
   'Deribit liquidation coverage · '+(perp.liquidations ? (perp.liquidations.complete ? 'complete' : 'partial') : 'unavailable')
 ].join('\n\n');
