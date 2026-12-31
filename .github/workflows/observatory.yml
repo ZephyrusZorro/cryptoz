@@ -4,7 +4,7 @@ on:
     - cron: '13 * * * *'
   workflow_dispatch:
   push:
-    branches: [main, feat/market-observatory]
+    branches: [main]
     paths:
       - .github/workflows/observatory.yml
       - server/collect.mjs
@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   collect:
-    if: github.repository == 'ZephyrusZorro/cryptoz'
+    if: github.repository == 'ZephyrusZorro/cryptoz' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 6
     permissions:
@@ -33,7 +33,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-      - run: node --test tests/observatory.test.mjs
+      - run: node --test tests/observatory.test.mjs tests/research-engine.test.mjs
       - name: Read data branch or initialize an empty store
         shell: bash
         run: |
