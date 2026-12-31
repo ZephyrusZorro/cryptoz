@@ -30,7 +30,8 @@ import {assessInWorker} from './forecast-client.js';
 import {forecastHistoryMinimum} from './adaptive-study.js';
 import {FORECAST_DEFAULT_HORIZON,FORECAST_MAX_CANDLES,forecastHistoryChoice,normalizeForecastHorizon,validForecastHorizon} from './forecast-settings.js';
 import './forecast.css';
-import {createForecastLedger} from './forecast-ledger.js';
+import {createForecastLedger,FORECAST_STORAGE_KEY,summarizeObservations} from './forecast-ledger.js';
+import {createCloseTracker,freshClose,matchesStudy} from './forward-tracking.js';
 import {filterMarketGroup,renderMarketCards,renderMarketGroups,renderMarketBreadth} from './market-groups.js';
 import './market-groups.css';
 import './navigation-layout.css';
@@ -713,6 +714,31 @@ function applyAutoGuide(id){
  terminal.setAutoGuide(id);capturePreferences();updateSummary();
 }
 const forecastLedger=createForecastLedger(storage);
+const tracker=createCloseTracker();
+function toggleTracking(on){
+ if(on)tracker.start();else tracker.stop();
+ const b=$('#forecast-track');if(!b)return;
+ b.setAttribute('aria-pressed',String(on));
+ b.textContent=on?'Stop tracking':'Track closes';
+}
+function monitorForecast(chart){
+ if(!chart||chart!==terminal||chart.historyAnchor)return;
+ const now=Date.now()/1000;
+ if(forecastView?.result.asOf&&!forecastView.expired&&!matchesStudy(chart,forecastView.result,forecastView.snapshot,now)){
+  forecastView.expired=true;paintForecast(chart);
+ }
+ acceptForecastResults(chart,chart.completedCutoff(now));
+ const visible=!document.hidden&&$('#wb-evidence')?.hidden===false;
+ if(tracker.claim(freshClose(chart,now),{visible,busy:!!forecastRun})){
+  if(!$('#forecast-form')?.checkValidity()){toggleTracking(false);return;}
+  runChartForecast(true);
+ }
+}
+window.addEventListener('storage',event=>{
+ if(event.key!==FORECAST_STORAGE_KEY||!terminal)return;
+ settlePass=null;
+ paintForecast(terminal);
+});
 let forecastRun=null,forecastView=null,forecastScope=null,settlePass=null,forecastHorizon=FORECAST_DEFAULT_HORIZON,activeBook=null;
 let bookEma={key:null,value:null,samples:0};
 const orderFlow=createOrderFlowTracker();
@@ -724,11 +750,13 @@ function verifiedTape(){
 // Age out the last rendered verdict even when neither the socket nor REST responds.
 setInterval(()=>{
  if(page!=='terminal'||!terminal||terminal.historyAnchor||document.hidden)return;
+ monitorForecast(terminal);
  if(activeBook&&!freshBook(activeBook))updateBook(null);
  if(Date.now()-lastTradePaint>=1000)paintOrderFlow(true);
  if(Date.now()-(terminal.lastLiveSummaryAt??0)>1000)updateSummary();
 },1000);
 function resetForecast(){
+ toggleTracking(false);
  forecastRun?.abort();forecastRun=null;forecastView=null;forecastScope=null;settlePass=null;
 }
 function forecastTarget(){return $('#forecast-result');}
@@ -736,7 +764,7 @@ function paintForecast(chart){
  const target=forecastTarget();if(!target)return;
  const rows=forecastLedger.list(chart.instrument,chart.interval).filter(row=>row.horizon===forecastHorizon);
  const opened=new Set([...target.querySelectorAll('details[open]')].map(node=>node.dataset.disclosure));
- target.innerHTML=(forecastView?forecastPanel(forecastView.result,{archive:Boolean(chart.historyAnchor),recorded:forecastView.recorded,superseded:!chart.historyAnchor&&forecastView.result.asOf<chart.completedCutoff(),macro:{sentiment:data.sentiment?.data??null,global:data.global?.data??null}}):'<p>Run a study to see the tested dates, sample size and baseline comparison.</p>')+forecastJournal(rows);
+ target.innerHTML=(forecastView?forecastPanel(forecastView.result,{archive:Boolean(chart.historyAnchor),recorded:forecastView.recorded,superseded:!chart.historyAnchor&&Boolean(forecastView.expired),macro:{sentiment:data.sentiment?.data??null,global:data.global?.data??null}}):'<p>Run a study to see the tested dates, sample size and baseline comparison.</p>')+forecastJournal(rows);
  target.querySelectorAll('details').forEach(node=>node.open=opened.has(node.dataset.disclosure));
 }
 function syncForecastScope(chart){
@@ -744,19 +772,26 @@ function syncForecastScope(chart){
  if(forecastScope!==key){resetForecast();forecastScope=key;paintForecast(chart);setForecastBusy(false);forecastProgress('');}
 }
 function acceptForecastResults(chart,through){
- if(!Number.isFinite(through)||chart.historyAnchor||chart.candleMeta?.cache==='stale')return;
- const key=[chart.generation,through,chart.studyBars.length,chart.studyBars[0]?.time].join(':');
- if(settlePass===key||!forecastLedger.list(chart.instrument,chart.interval).some(r=>!r.outcome&&r.targetCloseAt<=through))return;
- settlePass=key;const gen=chart.generation;
- forecastLedger.settle({bars:chart.studyBars,interval:chart.interval,instrument:chart.instrument,closedThrough:through}).then(result=>{
+ if(!Number.isFinite(through)||!through||chart.historyAnchor||chart.candleMeta?.cache==='stale')return;
+ const bars=chart.studyBars,gen=chart.generation;
+ if(settlePass?.bars===bars&&settlePass.through===through)return;
+ const pass=settlePass={bars,through};
+ if(!forecastLedger.list(chart.instrument,chart.interval).some(r=>!r.outcome&&r.targetCloseAt<=through))return;
+ const isCurrent=()=>terminal===chart&&chart.generation===gen&&chart.studyBars===bars&&
+  !chart.historyAnchor&&chart.candleMeta?.cache!=='stale';
+ forecastLedger.settle({bars,interval:chart.interval,instrument:chart.instrument,closedThrough:through,isCurrent}).then(result=>{
   if(terminal!==chart||chart.generation!==gen)return;
-  if(!result.saved&&settlePass===key)settlePass=null;
-  if(result.settled&&!forecastRun)paintForecast(chart);
+  if(!result.saved&&settlePass===pass){
+   if(isCurrent())forecastProgress('Could not update this browser’s journal. Check available storage.');
+   setTimeout(()=>{if(settlePass===pass)settlePass=null;},30000);
+  }
+  if(result.settled)paintForecast(chart);
  });
 }
 function setForecastBusy(busy){
  const run=$('[data-action="forecast-run"]'),cancel=$('#forecast-cancel');
  if(run)run.disabled=busy;
+ const track=$('#forecast-track');if(track)track.disabled=busy&&!tracker.active;
  if(cancel)cancel.hidden=!busy;
 }
 function forecastProgress(message){const node=$('#forecast-progress');if(node&&node.textContent!==message)node.textContent=message;}
@@ -768,7 +803,7 @@ function selectedForecastHistory(chart){
   count:$('#forecast-history-count').value,date:$('#forecast-history-date').value,latestCandle:chart.studyBars.at(-1)?.time
  });
 }
-async function runChartForecast(){
+async function runChartForecast(automatic=false){
  const chart=terminal;if(!chart||forecastRun)return;
  const target=forecastTarget();
  if(!target||!chart.studyBars.length){if(target)forecastProgress('Wait for closed exchange candles or refresh the chart.');return;}
@@ -790,14 +825,25 @@ async function runChartForecast(){
   const incompleteHistory=!reached()&&(choice.mode==='count'||choice.mode==='date'||chart.historyStatus==='error');
   forecastProgress('Running time-ordered tests against the baselines…');
   const asOf=chart.historyAnchor??Date.now()/1000,closedThrough=chart.completedCutoff(asOf);
-  const result=await assessInWorker({bars:chart.studyBars,interval:chart.interval,instrument:chart.instrument,closedThrough,nowSeconds:asOf,horizon,
+  const snapshot=chart.studyBars;
+  const result=await assessInWorker({bars:snapshot,interval:chart.interval,instrument:chart.instrument,closedThrough,nowSeconds:asOf,horizon,
    from:choice.from,maxCandles:goal,singleHorizon:true,incompleteHistory,requiredWindowCount:choice.mode==='count'?goal:undefined,
-   stale:!!chart.historyAnchor||chart.candleMeta?.cache==='stale'},controller.signal);
+   stale:!freshClose(chart,asOf)},controller.signal);
   if(!active())return;
-  const recorded=result.forecast&&!chart.historyAnchor?await forecastLedger.record(result.forecast,undefined,{signal:controller.signal}):null;
+  const visible=()=>!document.hidden&&$('#wb-evidence')?.hidden===false;
+  const current=()=>active()&&matchesStudy(chart,result,snapshot);
+  const isCurrent=()=>current()&&(!automatic||(tracker.active&&visible()));
+  if(automatic&&!isCurrent()&&result.observation){
+   forecastProgress('Tracking paused until the next visible confirmed close.');return;
+  }
+  const recorded=result.observation&&isCurrent()?await forecastLedger.record(result.observation,undefined,{signal:controller.signal,isCurrent}):null;
   if(!active())return;
-  forecastView={result,recorded};paintForecast(chart);forecastProgress('Study complete.');
- }catch(error){if(active())forecastProgress(error.message||'Unable to evaluate this market.');}
+  const expired=!!result.asOf&&!chart.historyAnchor&&!current();
+  forecastView={result,recorded,snapshot,expired};paintForecast(chart);
+  if(result.observation&&!recorded&&!expired){
+   toggleTracking(false);forecastProgress('Study complete. The browser could not save this estimate. Check local storage.');
+  }else forecastProgress(tracker.active?'Tracking new closes while Forecast is visible.':'Study complete.');
+ }catch(error){if(active()){toggleTracking(false);forecastProgress(error.message||'Unable to evaluate this market.');}}
  finally{if(forecastRun===controller){forecastRun=null;setForecastBusy(false);}}
 }
 function bindForecastForm(){
@@ -813,7 +859,7 @@ function bindForecastForm(){
   $('#forecast-horizon-note').textContent=minimum===null?'Choose a whole number from 1 to 48.':`About ${minimum.toLocaleString()} consecutive closes are needed for a full test at this horizon.`;
  }
  function changeStudy(){
-  updateFields();forecastRun?.abort();forecastRun=null;forecastView=null;
+  toggleTracking(false);updateFields();forecastRun?.abort();forecastRun=null;forecastView=null;
   if(validForecastHorizon(horizon.valueAsNumber)){
    forecastHorizon=horizon.valueAsNumber;writeChartLocation();
   }
@@ -828,7 +874,20 @@ function bindForecastForm(){
   if(!validForecastHorizon(horizon.valueAsNumber))return;
   forecastHorizon=horizon.valueAsNumber;writeChartLocation();runChartForecast();
  });
+ $('#forecast-track').addEventListener('click',()=>{
+  if(tracker.active){
+   toggleTracking(false);forecastRun?.abort();forecastRun=null;setForecastBusy(false);
+   forecastProgress('Tracking stopped.');return;
+  }
+  if(!form.reportValidity()||!terminal||forecastRun)return;
+  if(terminal.historyAnchor){forecastProgress('Return to live candles to track new closes.');return;}
+  if(!selectedForecastHistory(terminal)){forecastProgress('Choose a valid history window.');return;}
+  forecastHorizon=horizon.valueAsNumber;writeChartLocation();toggleTracking(true);
+  forecastProgress('Waiting for the latest confirmed close.');
+  monitorForecast(terminal);
+ });
  $('#forecast-cancel').addEventListener('click',()=>{
+  toggleTracking(false);
   forecastRun?.abort();forecastRun=null;setForecastBusy(false);forecastProgress('Study canceled.');
   $('[data-action="forecast-run"]')?.focus({preventScroll:true});
  });
@@ -838,9 +897,9 @@ function exportForecastCases(){
  const rows=forecastView?.result?.evidence?.origins;if(!rows?.length||!terminal)return;
  const date=t=>new Date(t*1000).toISOString();
  download(`cryptoz-test-${terminal.instrument.venue}-${terminal.instrument.symbol}-${terminal.interval}-${forecastHorizon}bars.csv`,serializeCSV(['origin_close_utc','target_close_utc','training_labels_through_utc','horizon_bars','model_score_up','historical_rate_up','recent_rate_up','last_close_momentum','actual_higher','actual_return','spot_net_pct','even_chance','raw_score_up',
-  'model_version','trend','volatility','atr_at_origin','score_band','entry_open','stop_price','target_price','exit_event','exit_price','exit_bar','ambiguous','path_net_pct'],rows.map(r=>[date(r.asOf),date(r.targetCloseAt),date(r.trainedThrough),r.horizon??forecastHorizon,r.modelProbability,r.baselineProbability,r.recentBaselineProbability??'',r.momentumBaselineProbability??'',r.actualUp,r.actualReturn??'',r.netLongPct??'',r.evenProbability??'',r.rawProbability??'',
+  'model_version','trend','volatility','atr_at_origin','score_band','entry_open','stop_price','target_price','exit_event','exit_price','exit_bar','ambiguous','path_net_pct','shadow_score_up','shadow_prior_count','shadow_weight'],rows.map(r=>[date(r.asOf),date(r.targetCloseAt),date(r.trainedThrough),r.horizon??forecastHorizon,r.modelProbability,r.baselineProbability,r.recentBaselineProbability??'',r.momentumBaselineProbability??'',r.actualUp,r.actualReturn??'',r.netLongPct??'',r.evenProbability??'',r.rawProbability??'',
   forecastView.result.version,r.structure,r.volatility,r.atr??'',['below 40%','40% to below 60%','60% and above'][r.scoreBand],
-  r.path?.entry??'',r.path?.stop??'',r.path?.target??'',r.path?.event??'unavailable',r.path?.exit??'',r.path?.offset??'',r.path?Number(r.path.ambiguous):'',r.path?.netPct??''])),'text/csv');
+  r.path?.entry??'',r.path?.stop??'',r.path?.target??'',r.path?.event??'unavailable',r.path?.exit??'',r.path?.offset??'',r.path?Number(r.path.ambiguous):'',r.path?.netPct??'',r.shadowProbability,r.shadowCount,r.shadowWeight])),'text/csv');
 }
 
 function exportForecastJournal(){
@@ -848,9 +907,12 @@ function exportForecastJournal(){
  const rows=forecastLedger.list(terminal.instrument,terminal.interval).filter(row=>row.horizon===forecastHorizon);
  if(!rows.length)return;
  const utc=time=>Number.isFinite(time)?new Date(time*1000).toISOString():'';
+ const summary=summarizeObservations(rows);
  download('cryptoz-recorded-forecasts.csv',serializeCSV(
-  ['venue','symbol','interval','model','horizon_bars','sample_start_utc','origin_close_utc','issued_at_utc','target_close_utc','origin_price','score_up','historical_baseline_up','direction','settled_at_utc','actual_price','actual_direction'],
-  rows.map(row=>[row.venue,row.symbol,row.interval,row.version,row.horizon,utc(row.sampleStart),utc(row.asOf),utc(row.issuedAt),utc(row.targetCloseAt),row.originClose,row.probabilityUp,row.baselineProbabilityUp,row.direction,utc(row.outcome?.settledAt),row.outcome?.close??'',row.outcome?.direction??''])
+  ['venue','symbol','interval','model','horizon_bars','sample_start_utc','origin_close_utc','issued_at_utc','target_close_utc','origin_price','score_up','historical_baseline_up','direction','settled_at_utc','actual_price','actual_direction',
+   'benchmark','benchmark_score_up','shadow_score_up','scored_all','scored_signals'],
+  rows.map(row=>[row.venue,row.symbol,row.interval,row.version,row.horizon,utc(row.sampleStart),utc(row.asOf),utc(row.issuedAt),utc(row.targetCloseAt),row.originClose,row.probabilityUp,row.baselineProbabilityUp,row.direction,utc(row.outcome?.settledAt),row.outcome?.close??'',row.outcome?.direction??'',
+   row.benchmarkId??'historical',row.benchmarkProbabilityUp??row.baselineProbabilityUp,row.shadowProbabilityUp??'',Number(summary.scored.has(row)),Number(summary.signals.has(row))])
  ),'text/csv');
 }
 
@@ -1016,7 +1078,7 @@ function updateChartReader(chart,pov){
   x.open=open.includes(label);
   if(activeSummary&&label===activeSummary)x.querySelector('summary')?.focus({preventScroll:true});
  }
- if(pov.ready&&!chart.historyAnchor){if(!forecastRun&&forecastView?.result.asOf<pov.closedAt&&node.dataset.forecastWake!==String(pov.closedAt)){node.dataset.forecastWake=String(pov.closedAt);paintForecast(chart);}acceptForecastResults(chart,pov.closedAt);}
+ if(structuralChanged&&!chart.historyAnchor)monitorForecast(chart);
 }
 
 function updateStreamStatus(state){
@@ -1120,7 +1182,10 @@ function updateTrades(payload){
 }
 function updateBook(r){
  if(r&&!freshBook(r))r=null;
- if(r&&activeBook&&Date.parse(r.fetchedAt)<Date.parse(activeBook.fetchedAt))return;
+ if(r&&activeBook&&r!==activeBook){
+  const delta=Date.parse(r.fetchedAt)-Date.parse(activeBook.fetchedAt);
+  if(delta<0||(delta===0&&r.cache!=='live'))return;
+ }
  if(!freshBook(activeBook))bookEma={key:null,value:null,samples:0};
  const inst=terminal?.instrument??selected;
  const bookKey=inst?`${inst.venue}:${inst.symbol}`:null;

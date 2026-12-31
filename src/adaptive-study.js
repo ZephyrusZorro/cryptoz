@@ -4,7 +4,7 @@ import { atr, normalizeCandles, sma } from './analytics.js';
 import { INTERVALS, validInstrument } from './preferences.js';
 import { FORECAST_MAX_CANDLES, validForecastHorizon } from './forecast-settings.js';
 
-export const FORECAST_VERSION = 'adaptive-v6.2';
+export const FORECAST_VERSION = 'adaptive-v6.3';
 export const FORECAST_HORIZON = 5;
 export const FORECAST_HORIZONS = Object.freeze([FORECAST_HORIZON, 12, 24]);
 export const MIN_HOLDOUT_ORIGINS = 50;
@@ -498,6 +498,24 @@ function probabilityScore(cases, field) {
   return { brier: loss / cases.length, logLoss: logLoss / cases.length, accuracy: correct / cases.length };
 }
 
+// Fit a conservative alternative in parallel. Use the same pre-calibration
+// scores throughout, so sliding the holdout boundary never changes the inputs.
+// The slope is a ridge fit around even chance, constrained to [0, 1].
+export function shadowEstimate(raw, earlier, through) {
+  let xy = 0, xx = 0, count = 0;
+  for (let j = earlier.length - 1; j >= 0 && count < MAX_CALIBRATION_ORIGINS; j--) {
+    const r = earlier[j];
+    if (!(r.targetCloseAt <= through) || !Number.isFinite(r.rawProbability)
+        || (r.actualUp !== 0 && r.actualUp !== 1)) continue;
+    const deviation = r.rawProbability - 0.5;
+    xy += deviation * (r.actualUp - 0.5);
+    xx += deviation * deviation;
+    count++;
+  }
+  const weight = count < MIN_RELIABILITY_CASES ? 0 : Math.min(1, Math.max(0, xy / (xx + 0.25)));
+  return { probability: 0.5 + weight * (raw - 0.5), weight, count };
+}
+
 function scoreOrigins(origins, trainingCount) {
   const count = origins.length;
   const blocks = Array.from({ length: BLOCKS }, () => ({ count: 0, modelLoss: 0, baselineLoss: 0 }));
@@ -525,6 +543,7 @@ function scoreOrigins(origins, trainingCount) {
   const logLossSkill = strongestBaseline.logLoss > 0 ? 1 - model.logLoss / strongestBaseline.logLoss : 0;
   return {
     count, start: origins[0].asOf, end: origins.at(-1).targetCloseAt, trainingCount,
+    shadowBrier: probabilityScore(origins, 'shadowProbability').brier,
     modelBrier: model.brier, modelLogLoss: model.logLoss, modelAccuracy: model.accuracy,
     brierSkill, logLossSkill,
     baselineBrier: baselines[0].brier, baselineAccuracy: baselines[0].accuracy, baselines, strongestBaseline,
@@ -887,7 +906,7 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
     version: FORECAST_VERSION, method: METHOD, horizon,
     venue: instrument?.venue ?? null, symbol: instrument?.symbol ?? null, interval,
     closedCount: rows.length, sampleStart: null, asOf: null, targetCloseAt: null,
-    reason: null, evidence: null, forecast: null, reliability: null, scenarios: null,
+    reason: null, evidence: null, observation: null, forecast: null, reliability: null, scenarios: null,
     regime: null, drivers: [], analogs: null, projection: null,
     rawProbabilityUp: null, calibratedProbabilityUp: null,
     requiredCandles: forecastHistoryMinimum(horizon), gap, incompleteHistory,
@@ -947,6 +966,7 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
     }
     const band = calibrationBand(i, rawProbability);
     const modelProbability = calibratedScore(band, rawProbability);
+    const shadow = shadowEstimate(rawProbability, cases, closeAt(i - EMBARGO));
     const actualReturn = rows[i + horizon].close / rows[i].close - 1;
     const state = marketRegime(rows.slice(i - 63, i + 1), horizon, features[i]);
     addToBand(scoredBands, modelProbability, labels[i]);
@@ -954,6 +974,7 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
       ...record, trainingCount: count, calibrationCount: band.count,
       actualReturn: Number.isFinite(actualReturn) ? actualReturn : null,
       modelProbability, calibrated: modelProbability !== rawProbability,
+      shadowProbability: shadow.probability, shadowCount: shadow.count, shadowWeight: shadow.weight,
       baselineProbability, recentBaselineProbability, momentumBaselineProbability, evenProbability: 0.5,
       structure: state?.structure, volatility: state?.volatility, atr: state?.atr,
       scoreBand: bandFor(modelProbability), path: replaySpotPath(rows, i, horizon, state?.atr),
@@ -971,6 +992,7 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
   result.analogs = historicalAnalogs(features, rows, fitted.first, fitted.last, query, horizon, step);
   const band = calibrationBand(query, fitted.rawProbability);
   const probabilityUp = calibratedScore(band, fitted.rawProbability);
+  result.shadow = shadowEstimate(fitted.rawProbability, cases, closeAt(query - EMBARGO));
   result.rawProbabilityUp = fitted.rawProbability;
   result.calibratedProbabilityUp = probabilityUp;
   result.reliability = {
@@ -990,6 +1012,16 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
   if (stale || nowSeconds - asOf >= step) { attachProjection(false); return abstain('The latest expected close is unconfirmed or the candle feed is stale.'); }
   if (incompleteHistory) { attachProjection(false); return abstain('The requested history could not be loaded in full. The available sample is shown for review.'); }
   if (origins.length < MIN_HOLDOUT_ORIGINS) { attachProjection(false); return abstain('Load more closed history for at least 50 non-overlapping test forecasts.'); }
+  // Freeze every eligible live estimate before applying the signal filters.
+  // An abstention remains a research observation, never a directional call.
+  const benchmarkId = result.evidence.strongestBaseline.id;
+  const benchmarkField = BENCHMARKS.find(item => item.id === benchmarkId).field;
+  result.observation = {
+    venue: instrument.venue, symbol: instrument.symbol, interval, version: FORECAST_VERSION, horizon,
+    asOf, targetCloseAt, originClose: rows[query].close, probabilityUp, direction: 'wait',
+    sampleStart: result.sampleStart, baselineProbabilityUp: fitted.baselineProbability,
+    benchmarkId, benchmarkProbabilityUp: fitted[benchmarkField], shadowProbabilityUp: result.shadow.probability,
+  };
   if (!result.evidence.checks.bothOutcomes) { attachProjection(false); return abstain('The test needs more examples of both higher and non-higher closes.'); }
   if (!result.evidence.passed) { attachProjection(false); return abstain('Historical results did not consistently improve on the strongest baseline.'); }
   const direction = probabilityUp >= MIN_DIRECTION_PROBABILITY ? 'up'
@@ -1006,16 +1038,8 @@ function evaluateHorizon({ rows, features, binnedFeatures, instrument, interval,
   if (result.risk.marketIssue) return abstain(result.risk.marketIssue);
   if (direction === 'up' && result.risk.spotIssue) return abstain(result.risk.spotIssue);
   attachProjection(true);
-  const benchmarkId = result.evidence.strongestBaseline.id;
-  const benchmarkField = BENCHMARKS.find(item => item.id === benchmarkId).field;
-  return {
-    ...result,
-    forecast: {
-      venue: instrument.venue, symbol: instrument.symbol, interval, version: FORECAST_VERSION, horizon,
-      asOf, targetCloseAt, originClose: rows[query].close, probabilityUp, direction, sampleStart: result.sampleStart,
-      baselineProbabilityUp: fitted.baselineProbability, benchmarkId, benchmarkProbabilityUp: fitted[benchmarkField],
-    },
-  };
+  const forecast = { ...result.observation, direction };
+  return { ...result, observation: forecast, forecast };
 }
 
 export function evaluateAdaptiveStudy({
@@ -1041,7 +1065,9 @@ export function evaluateAdaptiveStudy({
   const binnedFeatures = features.map(binFeatureRow);
   const context = {
     rows, features, binnedFeatures, instrument, interval, step, nowSeconds, stale, validationReason, gap,
-    incompleteHistory: incompleteHistory || Number.isSafeInteger(requiredWindowCount) && rows.length < requiredWindowCount,
+    incompleteHistory: incompleteHistory
+      || (Number.isSafeInteger(requiredWindowCount) && rows.length < requiredWindowCount)
+      || (Number.isFinite(from) && rows.length > 0 && rows[0].time >= from + step),
   };
   const selected = validForecastHorizon(horizon) ? horizon : FORECAST_HORIZON;
   const requested = singleHorizon ? [selected] : [...new Set([...FORECAST_HORIZONS, selected])];

@@ -13,7 +13,7 @@ export function normalizeTrade(raw, venue) {
     const time = Number(raw.T ?? raw.time);
     const id = raw.a !== undefined ? String(raw.a) : raw.id !== undefined ? String(raw.id) : null;
     const isBuyerMaker = typeof raw.m === 'boolean' ? raw.m : typeof raw.isBuyerMaker === 'boolean' ? raw.isBuyerMaker : null;
-    if (!id || !(price > 0) || !(qty > 0) || !Number.isFinite(time) || time <= 0 || isBuyerMaker === null) return null;
+    if (!id || !(price > 0) || !(qty > 0) || !Number.isFinite(price * qty) || !Number.isFinite(time) || time <= 0 || isBuyerMaker === null) return null;
     return {
       id,
       price,
@@ -30,7 +30,7 @@ export function normalizeTrade(raw, venue) {
     const time = typeof raw.time === 'number' ? raw.time : Date.parse(raw.time);
     const id = raw.trade_id !== undefined ? String(raw.trade_id) : raw.id !== undefined ? String(raw.id) : null;
     const makerSide = raw.side;
-    if (!id || !(price > 0) || !(qty > 0) || !Number.isFinite(time) || time <= 0 || !['buy', 'sell'].includes(makerSide)) return null;
+    if (!id || !(price > 0) || !(qty > 0) || !Number.isFinite(price * qty) || !Number.isFinite(time) || time <= 0 || !['buy', 'sell'].includes(makerSide)) return null;
     return {
       id,
       price,
@@ -265,7 +265,7 @@ export function freshBook(snapshot, now = Date.now()) {
   const {bids, asks} = snapshot.data ?? {};
   const ordered = (levels, sign) => Array.isArray(levels) && levels.length &&
     levels.every((row,i) => Number.isFinite(row?.[0]) && row[0] > 0 &&
-      Number.isFinite(row[1]) && row[1] > 0 && (!i || sign * (row[0] - levels[i-1][0]) > 0));
+      Number.isFinite(row[1]) && row[1] > 0 && Number.isFinite(row[0] * row[1]) && (!i || sign * (row[0] - levels[i-1][0]) > 0));
   if (!ordered(bids,-1) || !ordered(asks,1) || bids[0][0] >= asks[0][0]) return null;
   return snapshot.data;
 }
