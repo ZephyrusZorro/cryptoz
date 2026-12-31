@@ -33,6 +33,7 @@ const date = time => new Date(time * 1000).toISOString();
 console.log(JSON.stringify({
   version: FORECAST_VERSION, bars: bars.length, first: date(cases[0].asOf), last: date(cases.at(-1).targetCloseAt),
   modelBrier: cases.reduce((s, r) => s + (r.modelProbability - r.actualUp) ** 2, 0) / cases.length,
+  shadowBrier: cases.reduce((s,r) => s + (r.shadowProbability - r.actualUp) ** 2, 0) / cases.length,
   evenBrier: 0.25, higher: higher.length,
   higherButStopped: higher.filter(r => r.path?.event === 'stop').length,
   higherButAmbiguous: higher.filter(r => r.path?.ambiguous).length,
