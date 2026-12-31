@@ -1,5 +1,6 @@
 const money = n => Number.isFinite(n) ? new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',
   notation:'compact',maximumFractionDigits:2}).format(n) : 'unavailable';
+const probability = n => Number.isFinite(n) && n>=0 && n<=1 ? (100*n).toFixed(1)+'%' : 'unavailable';
 const pct = n => Number.isFinite(n) ? n.toFixed(4)+'%' : 'unavailable';
 const score = n => Number.isFinite(n) ? n.toFixed(5) : 'pending';
 const utc = ms => new Date(ms).toISOString().slice(0,16).replace('T',' ')+' UTC';
@@ -14,17 +15,30 @@ export function researchLines(report,now=Date.now()) {
   for (const m of report.markets) {
     const label = m.venue==='coinbase'?'Coinbase BTC/USD':'Binance BTC/USDT';
     const r=m.latest;
-    if (!r || r.asOf!==report.asOf || stale) lines.push(label+' · No current estimate');
+    if (!r || r.asOf!==report.asOf || stale) {
+      const gap=m.coverage;
+      lines.push(label+' · No current estimate'+(!stale && gap?.latestGap ?
+        ' · '+gap.valid+' of '+gap.expected+' hourly candles validated. Latest gap starts '+utc(gap.latestGap*1000)+'.' : ''));
+    }
     else {
       const model=r.candidate;
-      const detail=model?' · '+model.regime+' regime · experimental '+pct(model.probabilityUp*100):'';
-      lines.push(label+' · '+pct(r.probabilityUp*100)+' estimated chance of closing above '+r.originClose+' '+(m.venue==='coinbase'?'USD':'USDT')+
+      const detail=model?' · '+model.regime+' regime · experimental '+probability(model.probabilityUp):'';
+      lines.push(label+' · close at '+utc(r.asOf*1000)+' · issued '+utc(r.issuedAt*1000));
+      lines.push(probability(r.probabilityUp)+' estimated chance of closing above '+r.originClose+' '+(m.venue==='coinbase'?'USD':'USDT')+
         ' at '+utc(r.targetCloseAt*1000)+detail+'. Research only.');
     }
     if (!m.total) continue;
     lines.push(m.symbol+' · '+m.total+' issued · '+m.settled+' settled · '+m.pending+' pending · '+m.overdue+' overdue · '+m.missingHours+' missed hours');
     if (m.samples) lines.push(m.samples+' non-overlapping outcomes · Brier '+score(m.brier)+' · benchmark '+score(m.baseline)+
       ' · shrinkage '+score(m.shadow)+' · '+m.correct+' of '+m.calls+' directional calls correct');
+    if (m.upside?.count) {
+      const a=m.upside;
+      lines.push('Independent upward calls · '+a.higher+' of '+a.count+' closed higher. '+
+        (a.measured ? a.profitable+' of '+a.measured+' simulated entries gained after costs · mean '+pct(a.meanNetPct)+'.' :
+          'No verified entry prices yet.'));
+      if (a.measured) lines.push('Paper entry at the first hourly open at least two minutes after issue. Exit at the target close. Each side includes '+
+        a.feeBps+' bp fees and '+a.slipBps+' bp slippage.');
+    }
     const c=m.comparison;
     if (c) lines.push('Matched outcomes '+c.count+' · current '+score(c.incumbent)+' · multi-timeframe '+score(c.challenger)+
       ' · '+(c.state==='review'?'ready for review':c.state==='collecting'?'collecting evidence':'experimental')+(c.drift?' · recent performance weakened':''));
