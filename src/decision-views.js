@@ -164,10 +164,10 @@ function forecastRiskDetails(result) {
  const {structure,volatility}=result.regime;
  return `<details class="guide-disclosure" data-disclosure="path-risk">
   <summary>Market conditions and spot exits</summary>
-  <p>${esc(structure)} · ${esc(volatility.toLowerCase())} volatility. ${marketCount} tests matched both conditions. Their probability error was ${Number.isFinite(modelBrier)?modelBrier.toFixed(4):'unavailable'} against 0.2500 for even chance. Both directions require at least ${minimum} matches and lower error.</p>
+  <p>${esc(structure)} · ${esc(volatility.toLowerCase())} volatility. ${marketCount} ${marketCount===1?"test matched":"tests matched"} both conditions. The model’s probability error was ${Number.isFinite(modelBrier)?modelBrier.toFixed(4):'unavailable'} against 0.2500 for even chance. Both directions require at least ${minimum} matches and lower error.</p>
   <p>Each simulation buys at the next open. The target is ${rule.targetAtr} ATR above entry and the stop is ${rule.stopAtr} ATR below. ATR uses only candles through the forecast close. Remaining positions exit at the end of ${result.horizon} bars. Each side includes ${rule.feeBps/100}% fees and ${rule.slipBps/100}% slippage.</p>
   <table class="forecast-comparison"><thead><tr><th>Spot tests</th><th>Target / stop / expiry</th><th>Mean net</th></tr></thead><tbody>${rows.map(([label,p])=>`<tr><th scope="row">${label} (${p.count})</th><td>${p.targets} / ${p.stops} / ${p.expired}</td><td>${net(p.averageNetPct)}</td></tr>`).join('')}</tbody></table>
-  <p>${allPaths.ambiguous} ambiguous candles counted as stops. Gaps below the stop use the opening price. ${allPaths.missing} tests lacked usable levels. These are simulated entries across test windows, including unverified estimates.</p>
+  <p>${allPaths.ambiguous} ${allPaths.ambiguous===1?"ambiguous candle counted as a stop":"ambiguous candles counted as stops"}. Gaps below the stop use the opening price. ${allPaths.missing} ${allPaths.missing===1?"test":"tests"} lacked usable levels. These are simulated entries across test windows, including unverified estimates.</p>
   <p>Upside calls require at least ${minimum} complete entries in the current score band, with no missing paths and a positive mean after removing the best result (${net(scorePaths.withoutBestPct)}). When at least ${minimum} also match market conditions, their mean must be positive.</p>
  </details>`;
 }
