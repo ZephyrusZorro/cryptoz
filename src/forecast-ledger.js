@@ -10,8 +10,10 @@ const V4_VERSION = 'adaptive-v4';
 const V5_VERSION = 'adaptive-v5';
 const V6_VERSION = 'adaptive-v6';
 const V61_VERSION = 'adaptive-v6.1';
-const MAX_RECORDS = { [LEGACY_VERSION]: 192, [PRESET_VERSION]: 384, [PRIOR_VERSION]: 384, [V4_VERSION]: 384, [V5_VERSION]: 384, [V6_VERSION]: 384, [V61_VERSION]: 384, [FORECAST_VERSION]: 384 };
-const MAX_PER_SCOPE = 32;
+const V62_VERSION = 'adaptive-v6.2';
+const MAX_RECORDS = { [LEGACY_VERSION]: 192, [PRESET_VERSION]: 384, [PRIOR_VERSION]: 384, [V4_VERSION]: 384, [V5_VERSION]: 384, [V6_VERSION]: 384, [V61_VERSION]: 384, [V62_VERSION]: 384, [FORECAST_VERSION]: 768 };
+// Keep more than the longest horizon (48 closes) plus settled comparisons.
+const MAX_PER_SCOPE = 192;
 const MAX_SERIALIZED_LENGTH = 1_500_000;
 const BENCHMARK_IDS = new Set(['historical', 'recent', 'momentum', 'even']);
 
@@ -23,26 +25,63 @@ const scopeKey = row => [marketKey(row), row.version, row.horizon].join(':');
 const recordKey = row => [scopeKey(row), row.asOf, row.sampleStart ?? 0].join(':');
 const outcomeDirection = (close, originClose) => close > originClose ? 'up' : close < originClose ? 'down' : 'flat';
 
-export function summarizeForecasts(rows, version=FORECAST_VERSION) {
+// Pick the first estimate at each origin before inspecting its direction
+// or outcome. An unfilled earlier target still reserves its window.
+function uniqueOrigins(rows, version) {
   const first = new Map();
   for (const row of rows) {
     if (row.version !== version) continue;
-    const previous = first.get(row.asOf);
-    if (!previous || row.issuedAt < previous.issuedAt) first.set(row.asOf, row);
+    const key = scopeKey(row) + ':' + row.asOf;
+    const previous = first.get(key);
+    if (!previous || row.issuedAt < previous.issuedAt) first.set(key, row);
   }
-  const unique = [...first.values()].sort((a,b)=>a.asOf-b.asOf);
-  let end = 0, settled = 0, correct = 0, modelLoss = 0, baselineLoss = 0;
-  for (const row of unique) {
-    if (!row.outcome || row.asOf < end) continue;
+  return [...first.values()].sort((a, b) => a.asOf - b.asOf);
+}
+
+function separateWindows(unique) {
+  const ends = new Map();
+  return unique.filter(row => {
+    const key = scopeKey(row);
+    if (row.asOf < (ends.get(key) ?? 0)) return false;
+    ends.set(key, row.targetCloseAt);
+    return true;
+  });
+}
+
+function score(rows) {
+  let settled = 0, correct = 0, modelLoss = 0, baselineLoss = 0, shadowLoss = 0, paired = 0;
+  for (const row of rows) {
+    if (!row.outcome) continue;
     const up = Number(row.outcome.close > row.originClose);
     settled++;
-    end = row.targetCloseAt;
-    correct += Number((row.direction === 'up') === Boolean(up));
-    modelLoss += (row.probabilityUp-up)**2;
-    baselineLoss += ((row.benchmarkProbabilityUp ?? row.baselineProbabilityUp)-up)**2;
+    if (row.direction !== 'wait') correct += Number((row.direction === 'up') === Boolean(up));
+    modelLoss += (row.probabilityUp - up) ** 2;
+    baselineLoss += ((row.benchmarkProbabilityUp ?? row.baselineProbabilityUp) - up) ** 2;
+    if (validProbability(row.shadowProbabilityUp)) {
+      paired++;
+      shadowLoss += (row.shadowProbabilityUp - up) ** 2;
+    }
   }
-  return {settled, correct, pending:unique.filter(row=>!row.outcome).length,
-    modelBrier:settled?modelLoss/settled:null, baselineBrier:settled?baselineLoss/settled:null};
+  return { settled, correct, pending: rows.length - settled,
+    modelBrier: settled ? modelLoss / settled : null,
+    baselineBrier: settled ? baselineLoss / settled : null,
+    shadowBrier: settled && paired === settled ? shadowLoss / settled : null };
+}
+
+export function summarizeForecasts(rows, version = FORECAST_VERSION) {
+  const calls = uniqueOrigins(rows, version).filter(row => row.direction !== 'wait');
+  return score(separateWindows(calls));
+}
+
+export function summarizeObservations(rows, version = FORECAST_VERSION) {
+  const unique = uniqueOrigins(rows, version);
+  const windows = separateWindows(unique);
+  const calls = unique.filter(row => row.direction !== 'wait');
+  return { ...score(windows), total: unique.length, calls: calls.length,
+    waiting: unique.length - calls.length, overlapping: unique.length - windows.length,
+    unresolved: unique.filter(row => !row.outcome).length,
+    scored: new Set(windows.filter(row => row.outcome)),
+    signals: new Set(separateWindows(calls).filter(row => row.outcome)) };
 }
 
 function forecastFields(row) {
@@ -52,7 +91,7 @@ function forecastFields(row) {
   const suffix = venue === 'binance' ? 'USDT' : '-USD';
   if (!validInstrument({ venue, symbol, base: symbol.slice(0, -suffix.length), quote })) return null;
   const step = stepFor(interval);
-  const windowedVersion = version === PRIOR_VERSION || version === V4_VERSION || version === V5_VERSION || version === V6_VERSION || version === V61_VERSION || version === FORECAST_VERSION;
+  const windowedVersion = version === PRIOR_VERSION || version === V4_VERSION || version === V5_VERSION || version === V6_VERSION || version === V61_VERSION || version === V62_VERSION || version === FORECAST_VERSION;
   const supported = version === LEGACY_VERSION && horizon === FORECAST_HORIZON
     || version === PRESET_VERSION && FORECAST_HORIZONS.includes(horizon)
     || windowedVersion && validForecastHorizon(horizon)
@@ -62,10 +101,14 @@ function forecastFields(row) {
       || !Number.isSafeInteger(asOf) || asOf <= 0 || asOf >= 1e10 || asOf % step
       || targetCloseAt !== asOf + step * horizon || !positivePrice(originClose)
       || !validProbability(probabilityUp) || !validProbability(baselineProbabilityUp)
-      || !(direction === 'up' && probabilityUp >= 0.60 || direction === 'not-higher' && probabilityUp <= 0.40)) return null;
+      || !(direction === 'up' && probabilityUp >= 0.60 || direction === 'not-higher' && probabilityUp <= 0.40
+        || direction === 'wait' && version === FORECAST_VERSION && validProbability(row.shadowProbabilityUp))) return null;
 
   const fields = { venue, symbol, interval, version, horizon, asOf, targetCloseAt, originClose, probabilityUp, baselineProbabilityUp, direction };
   if (windowedVersion) fields.sampleStart = sampleStart;
+  if (version === FORECAST_VERSION && validProbability(row.shadowProbabilityUp)) {
+    fields.shadowProbabilityUp = row.shadowProbabilityUp;
+  }
   const { benchmarkId, benchmarkProbabilityUp } = row;
   if (BENCHMARK_IDS.has(benchmarkId) && validProbability(benchmarkProbabilityUp)) {
     return { ...fields, benchmarkId, benchmarkProbabilityUp };
@@ -102,7 +145,7 @@ function retain(records) {
     const scope = scopeKey(row);
     const count = scopes.get(scope) ?? 0;
     const versionCount = versions.get(row.version) ?? 0;
-    if (count >= MAX_PER_SCOPE || versionCount >= MAX_RECORDS[row.version]) continue;
+    if (count >= (row.version === FORECAST_VERSION ? MAX_PER_SCOPE : 32) || versionCount >= MAX_RECORDS[row.version]) continue;
     scopes.set(scope, count + 1);
     versions.set(row.version, versionCount + 1);
     retained.push(row);
@@ -118,7 +161,8 @@ export function createForecastLedger(storage, locks = globalThis.navigator?.lock
     } catch {
       return null;
     }
-    if (!serialized || serialized.length > MAX_SERIALIZED_LENGTH) return [];
+    if (!serialized) return [];
+    if (serialized.length > MAX_SERIALIZED_LENGTH) return null;
     try {
       const records = JSON.parse(serialized);
       return Array.isArray(records) ? retain(records.map(validRecord).filter(Boolean)) : [];
@@ -129,7 +173,9 @@ export function createForecastLedger(storage, locks = globalThis.navigator?.lock
 
   function save(records) {
     try {
-      storage.setItem(FORECAST_STORAGE_KEY, JSON.stringify(records));
+      const serialized = JSON.stringify(records);
+      if (serialized.length > MAX_SERIALIZED_LENGTH) return false;
+      storage.setItem(FORECAST_STORAGE_KEY, serialized);
       return true;
     } catch {
       return false;
@@ -146,11 +192,11 @@ export function createForecastLedger(storage, locks = globalThis.navigator?.lock
   }
 
   return {
-    async record(forecast, nowSeconds, { signal } = {}) {
+    async record(forecast, nowSeconds, { signal, isCurrent } = {}) {
       const fields = forecastFields(forecast);
       if (!fields || signal?.aborted) return null;
       return write(() => {
-        if (signal?.aborted) return null;
+        if (signal?.aborted || (isCurrent && !isCurrent())) return null;
         const records = read();
         if (!records) return null;
         const existing = records.find(row => recordKey(row) === recordKey(fields));
@@ -163,13 +209,14 @@ export function createForecastLedger(storage, locks = globalThis.navigator?.lock
       }, null);
     },
 
-    async settle({ bars, instrument, interval, closedThrough, nowSeconds = Date.now() / 1000, stale = false } = {}) {
+    async settle({ bars, instrument, interval, closedThrough, nowSeconds = Date.now() / 1000, stale = false, isCurrent } = {}) {
       const skipped = { settled: 0, saved: true };
       const unavailable = { settled: 0, saved: false };
       const step = stepFor(interval);
       if (stale || !step || !validInstrument(instrument)) return skipped;
       const key = marketKey({ ...instrument, interval });
       return write(() => {
+        if (isCurrent && !isCurrent()) return unavailable;
         const records = read();
         if (!records) return unavailable;
         if (!records.some(row => !row.outcome && marketKey(row) === key && row.targetCloseAt <= closedThrough && row.targetCloseAt <= nowSeconds)) return skipped;

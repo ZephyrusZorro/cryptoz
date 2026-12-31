@@ -93,7 +93,11 @@ export class TerminalChart {
     this.healthTimer=setInterval(()=>this.checkConnection(gen),5000);
     return;
    }
-   this.closeSocket();
+   // A ticker may arrive during the REST retry. Retire that connection and
+   // any scheduled reconnect before reporting that the chart is unavailable.
+   this.stopNetwork();
+   this.lastStream=0;this.lastSocketFrame=0;this.lastBookAt=0;this.lastTradeAt=0;
+   this.quote=null;this.onQuote(null);this.onBook(null);this.onTrade?.(null);
    this.host.innerHTML=`<div class="chart-loading error-state"><strong>Chart unavailable</strong><p>${esc(e.message)}</p><button data-action="retry-chart" class="button">Retry connection</button><small>Select another venue or instrument. No synthetic candles are shown.</small></div>`;this.status('unavailable');this.historyStatus='unavailable';this.onWindow?.({visible:0,total:0,historyStatus:'unavailable'});
   }
  }
@@ -516,6 +520,7 @@ export class TerminalChart {
  connect(gen,{reconcileOnOpen=true}={}){
   if(this.disposed||gen!==this.generation)return;const {venue,symbol}=this.instrument;
   const streams=`${symbol.toLowerCase()}@kline_${this.interval}/${symbol.toLowerCase()}@ticker${this.deskMode==='pro'?'/'+symbol.toLowerCase()+'@depth20/'+symbol.toLowerCase()+'@aggTrade':''}`;
+  const subscribed=new Set(streams.split('/'));
   const binanceHosts=['wss://data-stream.binance.vision/stream?streams=','wss://stream.binance.com:9443/stream?streams='];
   const endpoint=venue==='binance'?binanceHosts[(this.wsEndpointIdx??0)%binanceHosts.length]+streams:'wss://ws-feed.exchange.coinbase.com';
   if(this.socket)return;
@@ -540,20 +545,25 @@ export class TerminalChart {
   socket.onmessage=event=>{
    if(!current())return;
    let message;
-   try{message=JSON.parse(event.data);message=message?.data??message;}catch{return;}
+   try{
+    const frame=JSON.parse(event.data);
+    if(venue==='binance'&&frame?.stream!==undefined&&!subscribed.has(frame.stream))return;
+    message=frame?.data??frame;
+   }catch{return;}
    if(!message)return;
    if(message.lastUpdateId!==undefined){
     const book=parsePartialBook(message);
-    if(!book||book.sequence<(this.bookSequence??0))return;
+    // An unchanged snapshot confirms freshness. The book reducer reuses the prior EMA.
+    if(venue!=='binance'||!book||book.sequence<(this.bookSequence??0))return;
     this.bookSequence=book.sequence;
     this.lastBookAt=Date.now();
     this.lastSocketFrame=this.lastBookAt;
     this.onBook({data:book,provider:'Binance WebSocket',cache:'live',fetchedAt:new Date().toISOString()});
     return;
    }
-   if(message.e==='aggTrade'||(venue==='coinbase'&&(message.type==='match'||message.type==='last_match')&&message.product_id===symbol)){
+   if((venue==='binance'&&message.e==='aggTrade'&&message.s===symbol)||(venue==='coinbase'&&(message.type==='match'||message.type==='last_match')&&message.product_id===symbol)){
     const trade=normalizeTrade(message,venue);
-    if(!trade)return;
+    if(!trade||trade.time>Date.now()+2000||trade.time<Date.now()-12000)return;
     this.lastTradeAt=Date.now();
     this.lastSocketFrame=this.lastTradeAt;
     this.onTrade?.({kind:'live',trade,provider:venue==='binance'?'Binance WebSocket':'Coinbase WebSocket',fetchedAt:new Date().toISOString()});

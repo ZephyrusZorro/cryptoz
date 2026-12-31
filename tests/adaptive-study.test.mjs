@@ -279,10 +279,10 @@ test('the worker responds to a failed request and accepts the next valid analysi
   assert.ok(response.result.horizons[12].evidence.count >= 50);
 });
 
-test('adaptive-v6.2 exposes causal market regime, 13 feature drivers, 5 experts, probability-consistent corridor and trajectory fan without future leakage', () => {
+test('adaptive-v6.3 exposes causal market regime, 13 feature drivers, 5 experts, probability-consistent corridor and trajectory fan without future leakage', () => {
   const bars = series(1_062);
   const res = evaluate(bars, { singleHorizon: true });
-  assert.equal(res.version, 'adaptive-v6.2');
+  assert.equal(res.version, 'adaptive-v6.3');
   assert.ok(Number.isFinite(res.evidence.brierSkill) && res.evidence.brierSkill > 0);
   assert.ok(res.regime && ['Trending up', 'Trending down', 'Ranging / mixed'].includes(res.regime.structure));
   assert.ok(['Quiet', 'Normal', 'Elevated'].includes(res.regime.volatility));

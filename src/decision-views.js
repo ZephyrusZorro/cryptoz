@@ -2,7 +2,8 @@ import {esc,icon,num,pct,price,tone} from './ui.js';
 import {displayPrice,moneyMarkup} from './currency.js';
 import {getAnalystResearch} from './analyst-research.js';
 import {renderAnalystChartCard,renderAssetNewsStrip,renderStanceAndSynthesis} from './analyst-desk.js';
-import {summarizeForecasts} from './forecast-ledger.js';
+import {summarizeForecasts,summarizeObservations} from './forecast-ledger.js';
+import {FORECAST_VERSION} from './adaptive-study.js';
 
 export function analystPanel(asset,marketQuote=null,{candleMetrics=null,candleLoading=false,candleError='',candleQuote='USDT',newsItems=[],viewFilter='all'}={}){
  const analysis=getAnalystResearch(asset);
@@ -165,7 +166,7 @@ function forecastRiskDetails(result) {
  return `<details class="guide-disclosure" data-disclosure="path-risk">
   <summary>Market conditions and spot exits</summary>
   <p>${esc(structure)} · ${esc(volatility.toLowerCase())} volatility. ${marketCount} ${marketCount===1?"test matched":"tests matched"} both conditions. The model’s probability error was ${Number.isFinite(modelBrier)?modelBrier.toFixed(4):'unavailable'} against 0.2500 for even chance. Both directions require at least ${minimum} matches and lower error.</p>
-  <p>Each simulation buys at the next open. The target is ${rule.targetAtr} ATR above entry and the stop is ${rule.stopAtr} ATR below. ATR uses only candles through the forecast close. Remaining positions exit at the end of ${result.horizon} bars. Each side includes ${rule.feeBps/100}% fees and ${rule.slipBps/100}% slippage.</p>
+  <p>Each simulation buys at the next open. The target is ${rule.targetAtr} ATR above entry and the stop is ${rule.stopAtr} ATR below. ATR uses only candles through the forecast close. Remaining positions exit at the end of ${result.horizon} ${result.horizon===1?'bar':'bars'}. Each side includes ${rule.feeBps/100}% fees and ${rule.slipBps/100}% slippage.</p>
   <table class="forecast-comparison"><thead><tr><th>Spot tests</th><th>Target / stop / expiry</th><th>Mean net</th></tr></thead><tbody>${rows.map(([label,p])=>`<tr><th scope="row">${label} (${p.count})</th><td>${p.targets} / ${p.stops} / ${p.expired}</td><td>${net(p.averageNetPct)}</td></tr>`).join('')}</tbody></table>
   <p>${allPaths.ambiguous} ${allPaths.ambiguous===1?"ambiguous candle counted as a stop":"ambiguous candles counted as stops"}. Gaps below the stop use the opening price. ${allPaths.missing} ${allPaths.missing===1?"test":"tests"} lacked usable levels. These are simulated entries across test windows, including unverified estimates.</p>
   <p>Upside calls require at least ${minimum} complete entries in the current score band, with no missing paths and a positive mean after removing the best result (${net(scorePaths.withoutBestPct)}). When at least ${minimum} also match market conditions, their mean must be positive.</p>
@@ -211,7 +212,7 @@ export function forecastPanel(result,{archive=false,recorded=null,superseded=fal
     <span class="forecast-badge ${proj.verifiedCall?'forecast-badge-verified':'forecast-badge-context'}">${proj.verifiedCall?'Verified walk-forward signal':'Research estimate'}</span>
     <h4 class="${proj.leanTone==='up'?'positive':proj.leanTone==='down'?'negative':''}">${esc(proj.lean)} · ${percent(proj.probabilityUp)} higher-close probability</h4>
    </div>
-   <small>Horizon: ${result.horizon} ${esc(result.interval)} bars (target ${timestamp(result.targetCloseAt)})</small>
+   <small>Horizon: ${result.horizon} ${esc(result.interval)} ${result.horizon===1?'bar':'bars'} (target ${timestamp(result.targetCloseAt)})</small>
   </div>
   ${quantStrip}
   ${renderForecastFanSvg(proj.corridor,result.interval,result.horizon,quote)}
@@ -230,29 +231,52 @@ export function forecastPanel(result,{archive=false,recorded=null,superseded=fal
  </details>`:'';
  const analogSection=analogs?`<details class="guide-disclosure" data-disclosure="analogs"><summary>Closest regime-matched historical setups · ${analogs.count} analogs</summary>
   <p>${analogs.upCount} higher · ${analogs.downCount} flat/lower (${percent(analogs.upRate)} higher-close rate · raw median move ${pct(analogs.medianReturn*100)}).</p>
-  <table class="forecast-comparison"><thead><tr><th>Past setup (UTC)</th><th>Similarity</th><th>Start close</th><th>After ${result.horizon} bars</th></tr></thead><tbody>${analogs.topMatches.map(m=>`<tr><th scope="row">${timestamp(m.asOf)}</th><td>${m.similarityPct}%</td><td>${moneyMarkup(m.originClose,quote)}</td><td class="${tone(m.forwardReturn*100)}">${pct(m.forwardReturn*100)}</td></tr>`).join('')}</tbody></table>
+  <table class="forecast-comparison"><thead><tr><th>Past setup (UTC)</th><th>Similarity</th><th>Start close</th><th>After ${result.horizon} ${result.horizon===1?'bar':'bars'}</th></tr></thead><tbody>${analogs.topMatches.map(m=>`<tr><th scope="row">${timestamp(m.asOf)}</th><td>${m.similarityPct}%</td><td>${moneyMarkup(m.originClose,quote)}</td><td class="${tone(m.forwardReturn*100)}">${pct(m.forwardReturn*100)}</td></tr>`).join('')}</tbody></table>
  </details>`:'';
- return `<div class="forecast-outcome"><strong>${f?'Verified walk-forward signal · leans '+(f.direction==='up'?'higher':'flat or lower'):archive?'Historical test only':superseded?'New candle available':'Walk-forward edge gate unconfirmed'}</strong><small>${f?`Higher-close estimate ${percent(f.probabilityUp)} · target ${timestamp(f.targetCloseAt)}.${matchingRecord?' Recorded in this browser.':recorded?' The journal retains the original result for this window.':''}`:`${archive?'Use Reset view to return to live candles for a current study.':superseded?'Run a new study for the latest confirmed candle.':esc(result.reason??'Insufficient evidence.')}`}</small></div>
+ return `<div class="forecast-outcome"><strong>${f?'Verified walk-forward signal · leans '+(f.direction==='up'?'higher':'flat or lower'):archive?'Historical test only':superseded?'New candle available or data changed':'Walk-forward edge gate unconfirmed'}</strong><small>${f?`Higher-close estimate ${percent(f.probabilityUp)} · target ${timestamp(f.targetCloseAt)}.${matchingRecord?' Recorded in this browser.':recorded?' The journal retains the original result for this window.':''}`:`${archive?'Use Reset view to return to live candles for a current study.':superseded?'Refresh the study with the latest confirmed candles.':esc(result.reason??'Insufficient evidence.')}`}</small></div>
  ${projectionCard}
- ${result.closedCount?`<p>${result.closedCount.toLocaleString()} consecutive closed candles · ${timestamp(result.sampleStart)} to ${timestamp(result.asOf)} · ${result.horizon} candles ahead at ${esc(result.interval)} each${regime?` · Regime: ${esc(regime.structure)}, ${esc(regime.dynamics.toLowerCase())}, ${esc(regime.stretch.toLowerCase())}`:''}.</p>`:''}
+ ${result.closedCount?`<p>${result.closedCount.toLocaleString()} consecutive closed candles · ${timestamp(result.sampleStart)} to ${timestamp(result.asOf)} · ${result.horizon} ${result.horizon===1?'candle':'candles'} ahead at ${esc(result.interval)} each${regime?` · Regime: ${esc(regime.structure)}, ${esc(regime.dynamics.toLowerCase())}, ${esc(regime.stretch.toLowerCase())}`:''}.</p>`:''}
  ${result.incompleteHistory?'<p class="forecast-evidence-label">The requested window could not be filled. The results below use the available contiguous sample.</p>':result.gap?'<p class="forecast-evidence-label">A gap limits the sample to the latest consecutive candles.</p>':''}
  ${evidence?`<dl class="forecast-metrics"><div><dt>Training examples in latest fit</dt><dd>${evidence.trainingCount}</dd></div><div><dt>Historical tests</dt><dd>${evidence.count}</dd></div><div><dt>Model probability error</dt><dd>${number(evidence.modelBrier)}</dd></div><div><dt>Best baseline error</dt><dd>${number(baseline?.brier??evidence.baselineBrier)}</dd></div></dl>
  <p class="forecast-interpretation">The strongest comparison is ${esc(baseline?.label??'Historical up rate')}. A lower probability error means scores were closer to what happened in the historical tests.</p>
  <ul class="forecast-checks" aria-label="Evidence checks">${checks.map(([key,label,detail])=>`<li><strong>${evidence.checks?.[key]?'Met':'Missed'} · ${label}</strong><small>${detail}</small></li>`).join('')}</ul>
+ ${result.shadow&&Number.isFinite(evidence.shadowBrier)?`<details class="guide-disclosure" data-disclosure="shadow">
+ <summary>Model comparison · ${evidence.count} historical tests</summary>
+ <p>The comparison model moves scores toward 50% when past estimates were unreliable. It learns from up to 60 earlier outcomes. It has no effect on signals.</p>
+ <table class="forecast-comparison"><thead><tr><th>Method</th><th>Probability error</th></tr></thead><tbody>
+ <tr><th scope="row">Current model</th><td>${evidence.modelBrier.toFixed(5)}</td></tr>
+ <tr><th scope="row">Comparison model</th><td>${evidence.shadowBrier.toFixed(5)}</td></tr>
+ <tr><th scope="row">Even chance</th><td>0.25000</td></tr></tbody></table>
+ <p>Lower is better. These scores use the same historical windows. The journal scores new observations separately.</p></details>`:''}
  ${forecastRiskDetails(result)}${driversSection}${analogSection}
  <details class="guide-disclosure" data-disclosure="test"><summary>How the study was tested</summary><p>${timestamp(evidence.start)} to ${timestamp(evidence.end)}. ${esc(result.method)}. Each test uses earlier outcomes only. The estimate adjusts for persistent errors in prior scores. The fan interpolates between the last close and the horizon. Net returns assume a spot purchase and sale at the displayed costs.</p>
  ${comparators.length?`<table class="forecast-comparison"><thead><tr><th>Method</th><th>Error</th><th>Accuracy</th></tr></thead><tbody><tr><th scope="row">Forecast model</th><td>${number(evidence.modelBrier)}</td><td>${percent(evidence.modelAccuracy)}</td></tr>${comparators.map(row=>`<tr><th scope="row">${esc(row.label)}</th><td>${number(row.brier)}</td><td>${percent(row.accuracy)}</td></tr>`).join('')}</tbody></table>`:''}
  ${blocks.length?`<table class="forecast-comparison"><thead><tr><th>Time block</th><th>Cases</th><th>Model error</th><th>Baseline error</th></tr></thead><tbody>${blocks.map((block,index)=>`<tr><th scope="row">${index+1}${index===blocks.length-1?' · latest':''}</th><td>${block.count}</td><td>${number(block.modelBrier)}</td><td>${number(block.baselineBrier)}</td></tr>`).join('')}</tbody></table>`:''}
  <button class="button" data-action="forecast-csv">Download test cases</button></details>`:''}
  ${bands.length?`<details class="guide-disclosure" data-disclosure="reliability"><summary>How often test scores matched outcomes</summary><p>Each band shows the observed higher-close rate and the number of comparable tests.${calibration.current?` The current score band has ${calibration.current.count} comparable cases. At least ${calibration.current.minimumCount} are required before checking directional support.`:''}</p><div class="calibration-bars">${bands.map(b=>`<div><span>${percent(b.lower)}–${percent(b.upper)}</span><meter min="0" max="1" value="${b.observedRate}" aria-label="Observed higher-close rate">${percent(b.observedRate)}</meter><span>${percent(b.observedRate)} · ${b.count}</span></div>`).join('')}</div></details>`:''}
- ${sample?`<details class="guide-disclosure" data-disclosure="scenarios"><summary>Historical price changes after ${result.horizon} candles</summary><p>${sample.up} higher, ${sample.flat} flat, ${sample.down} lower. The middle outcome was ${percent(sample.median)}. The 10th to 90th percentile range was ${percent(sample.lower)} to ${percent(sample.upper)} across ${sample.count} historical tests.</p></details>`:''}`;
+ ${sample?`<details class="guide-disclosure" data-disclosure="scenarios"><summary>Historical price changes after ${result.horizon} ${result.horizon===1?'candle':'candles'}</summary><p>${sample.up} higher, ${sample.flat} flat, ${sample.down} lower. The middle outcome was ${percent(sample.median)}. The 10th to 90th percentile range was ${percent(sample.lower)} to ${percent(sample.upper)} across ${sample.count} historical tests.</p></details>`:''}`;
 }
 export function forecastJournal(rows){
- if(!rows.length)return '<p class="data-note">A directional study is recorded in this browser when it passes the evidence checks. Its result appears here after the exact target candle closes.</p>';
- const time=t=>new Date(t*1000).toISOString().slice(5,16).replace('T',' ')+' UTC';
- const {settled,correct,pending,modelBrier,baselineBrier}=summarizeForecasts(rows);
- const metrics=settled?`<dl class="forecast-metrics"><div><dt>Direction matched</dt><dd>${correct} / ${settled}</dd></div><div><dt>Model probability error</dt><dd>${modelBrier.toFixed(3)}</dd></div><div><dt>Benchmark error</dt><dd>${baselineBrier.toFixed(3)}</dd></div></dl>`:'<p class="data-note">No settled forecast windows from the current model yet.</p>';
- return `<details class="guide-disclosure" data-disclosure="journal"><summary>Recorded forecasts · ${settled} scored · ${pending} pending</summary><p class="data-note">This browser’s track record uses the first forecast per candle from the current model and skips overlapping outcome windows. Lower probability error is better. Only forecasts that passed the evidence checks were recorded.</p>${metrics}<ol class="forecast-ledger">${rows.slice(0,8).map(r=>`<li><strong>${r.direction==='up'?'Higher':'Flat or lower'}</strong> · ${time(r.asOf)}${r.sampleStart?`<small> · Window starts ${time(r.sampleStart)}</small>`:''}<br>${r.outcome?`Actual close · ${r.outcome.direction==='up'?'higher':r.outcome.direction==='flat'?'flat':'lower'} · ${moneyMarkup(r.outcome.close,r.venue==='binance'?'USDT':'USD','parallel')}`:`Awaiting exact close · ${time(r.targetCloseAt)}`}</li>`).join('')}</ol><button type="button" class="button" data-action="forecast-journal-csv">Download recorded forecasts</button></details>`;
+ if(!rows.length)return '<p class="data-note">Complete live studies with at least 50 test windows are saved here. This browser checks outcomes when the matching chart loads the exact target close.</p>';
+ const time=t=>new Date(t*1000).toISOString().slice(0,16).replace('T',' ')+' UTC';
+ const all=summarizeObservations(rows),calls=summarizeForecasts(rows);
+ const loss=n=>Number.isFinite(n)?n.toFixed(5):'—';
+ const scores=all.settled?`<table class="forecast-comparison"><thead><tr><th>Live probability error</th><th>All estimates</th><th>Verified only</th></tr></thead><tbody>
+  <tr><th scope="row">Windows scored</th><td>${all.settled}</td><td>${calls.settled}</td></tr>
+  <tr><th scope="row">Current model</th><td>${loss(all.modelBrier)}</td><td>${loss(calls.modelBrier)}</td></tr>
+  <tr><th scope="row">Comparison model</th><td>${loss(all.shadowBrier)}</td><td>${loss(calls.shadowBrier)}</td></tr>
+  <tr><th scope="row">Selected benchmark</th><td>${loss(all.baselineBrier)}</td><td>${loss(calls.baselineBrier)}</td></tr>
+  <tr><th scope="row">Even chance</th><td>0.25000</td><td>${calls.settled?'0.25000':'—'}</td></tr>
+ </tbody></table>`:'<p class="data-note">Waiting for a complete, non-overlapping window from this version.</p>';
+ return `<details class="guide-disclosure" data-disclosure="journal"><summary>Recorded forecasts · ${all.settled} scored · ${all.unresolved} pending</summary>
+ <p class="data-note">${esc(FORECAST_VERSION)} · ${all.total} ${all.total===1?'estimate':'estimates'} · ${all.waiting} without a signal · ${all.calls} verified. ${all.overlapping} overlapping ${all.overlapping===1?'window':'windows'} excluded from the overall score. Each column uses the first estimate per candle and skips overlapping windows in that group. Lower error is better.</p>
+ ${scores}
+ ${calls.settled?`<p>Verified direction matched in ${calls.correct} of ${calls.settled} scored ${calls.settled===1?'call':'calls'}.</p>`:''}
+ <p class="data-note">This browser checks the exact target close when the matching chart is open. Earlier versions and repeat studies stay out of current scores.</p>
+ <ol class="forecast-ledger">${rows.slice(0,8).map(r=>`<li><strong>${r.direction==='wait'?'Research only':r.direction==='up'?'Higher':'Flat or lower'}</strong> · ${(100*r.probabilityUp).toFixed(1)}% higher · ${time(r.asOf)}
+ ${r.version!==FORECAST_VERSION?`<small> · ${esc(r.version)}</small>`:''}
+ ${r.sampleStart?`<small> · Window starts ${time(r.sampleStart)}</small>`:''}<br>${r.outcome?`Actual close · ${r.outcome.direction==='up'?'higher':r.outcome.direction==='flat'?'flat':'lower'} · ${moneyMarkup(r.outcome.close,r.venue==='binance'?'USDT':'USD','parallel')}`:`Awaiting exact close · ${time(r.targetCloseAt)}`}</li>`).join('')}</ol>
+ <button type="button" class="button" data-action="forecast-journal-csv">Download recorded forecasts</button></details>`;
 }
 
 export function learningPrimer(){
