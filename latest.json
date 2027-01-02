@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "generatedAt": 1798836647,
-  "asOf": 1798833600,
-  "records": 7,
-  "derivativeRecords": 7,
+  "generatedAt": 1798855074,
+  "asOf": 1798851600,
+  "records": 8,
+  "derivativeRecords": 8,
   "markets": [
     {
       "venue": "binance",
@@ -14,30 +14,30 @@
         "interval": "1h",
         "version": "adaptive-v6.3",
         "horizon": 5,
-        "asOf": 1798833600,
-        "targetCloseAt": 1798851600,
-        "originClose": 49089.83,
-        "probabilityUp": 0.47950797124672256,
+        "asOf": 1798851600,
+        "targetCloseAt": 1798869600,
+        "originClose": 46827.94,
+        "probabilityUp": 0.4740169134654074,
         "direction": "wait",
-        "sampleStart": 1795381200,
-        "baselineProbabilityUp": 0.4782608695652174,
+        "sampleStart": 1795399200,
+        "baselineProbabilityUp": 0.479539641943734,
         "benchmarkId": "even",
         "benchmarkProbabilityUp": 0.5,
         "shadowProbabilityUp": 0.5,
-        "issuedAt": 1798836647,
+        "issuedAt": 1798855074,
         "candidate": {
           "version": "mtf-regime-v1",
-          "regime": "range",
+          "regime": "falling",
           "labels": 172,
-          "peers": 118,
-          "trainedThrough": 1798830000,
-          "fourHourClose": 1798833600,
-          "dayClose": 1798761600,
-          "probabilityUp": 0.5221832317026527
+          "peers": 17,
+          "trainedThrough": 1798848000,
+          "fourHourClose": 1798848000,
+          "dayClose": 1798848000,
+          "probabilityUp": 0.4913049066270933
         },
         "repaired": []
       },
-      "total": 7,
+      "total": 8,
       "overdue": 0,
       "upside": {
         "count": 0,
@@ -49,21 +49,21 @@
         "slipBps": 5
       },
       "pending": 1,
-      "settled": 6,
-      "missingHours": 30,
-      "samples": 5,
-      "brier": 0.25979181195366674,
+      "settled": 7,
+      "missingHours": 34,
+      "samples": 6,
+      "brier": 0.2548144923762469,
       "baseline": 0.25,
       "shadow": 0.25,
       "calls": 0,
       "correct": 0,
       "comparison": {
         "version": "mtf-regime-v1",
-        "count": 5,
-        "challenger": 0.24107977435879654,
-        "incumbent": 0.25979181195366674,
+        "count": 6,
+        "challenger": 0.24634569987756816,
+        "incumbent": 0.2548144923762469,
         "reference": 0.25,
-        "recent": 0.01871203759487024,
+        "recent": 0.008468792498678776,
         "state": "collecting",
         "drift": false
       },
@@ -115,17 +115,17 @@
     }
   ],
   "derivatives": {
-    "asOf": 1798833600,
+    "asOf": 1798851600,
     "tickers": [
       {
         "venue": "deribit",
         "contract": "BTC-PERPETUAL",
-        "time": 1798836640719,
-        "mark": 48899.94,
-        "oiUsd": 567018560,
+        "time": 1798855051275,
+        "mark": 47127.26,
+        "oiUsd": 566840460,
         "fundingHours": 8,
-        "fundingPct": 0.00236,
-        "basisPct": 0.026530586780082466,
+        "fundingPct": 0.001566,
+        "basisPct": -0.01181766509670279,
         "previousAt": null,
         "oiChange24hPct": null,
         "fundingChangePp": null
@@ -133,12 +133,12 @@
       {
         "venue": "kraken",
         "contract": "PF_XBTUSD",
-        "time": 1798836640751,
-        "mark": 48883.76882948649,
-        "oiUsd": 116932722.3079399,
+        "time": 1798855051302,
+        "mark": 47124.07149269865,
+        "oiUsd": 108398441.36304612,
         "fundingHours": 1,
-        "fundingPct": 0.00009084041666670001,
-        "basisPct": -0.00006376450585321436,
+        "fundingPct": -0.0017224141666667,
+        "basisPct": -0.016164299012733085,
         "previousAt": null,
         "oiChange24hPct": null,
         "fundingChangePp": null
@@ -147,12 +147,12 @@
     "liquidations": {
       "venue": "deribit",
       "contract": "BTC-PERPETUAL",
-      "start": 1798830000000,
-      "end": 1798833600000,
-      "complete": true,
-      "observed": 15159,
-      "count": 0,
-      "usd": 0
+      "start": 1798848000000,
+      "end": 1798851600000,
+      "complete": false,
+      "observed": 62816,
+      "count": 2,
+      "usd": 5000
     }
   }
 }
